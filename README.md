@@ -188,9 +188,9 @@ Run a released version without the source code:
 
 ```bash
 docker volume create models
-docker run --rm -v models:/app/artifacts ghcr.io/davidbohorquez/industrialisation_ia_cloud-train:1.1.0
+docker run --rm -v models:/app/artifacts ghcr.io/davidbohorquez/industrialisation_ia_cloud-train:2.0.0
 docker run -d --name livraison-api -p 127.0.0.1:8000:8000 -v models:/app/artifacts:ro --read-only \
-  ghcr.io/davidbohorquez/industrialisation_ia_cloud:1.1.0
+  ghcr.io/davidbohorquez/industrialisation_ia_cloud:2.0.0
 docker ps --filter name=livraison-api   # wait until STATUS shows "(healthy)" instead of "(health: starting)"
 curl http://127.0.0.1:8000/health/ready
 ```

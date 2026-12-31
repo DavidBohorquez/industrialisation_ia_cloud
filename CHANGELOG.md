@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-31
+
 ### Added
 
 - `erp-simulator/`: the course ERP simulator (TP4) that fills PostgreSQL and MongoDB, with the fixes it needed to build and start (listed in its README).
@@ -78,6 +80,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Settings from environment variables and `.env` (pydantic-settings), and logging.
 - MLflow experiment tracking, and a model card stored with each model version.
 
-[Unreleased]: https://github.com/DavidBohorquez/industrialisation_ia_cloud/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/DavidBohorquez/industrialisation_ia_cloud/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/DavidBohorquez/industrialisation_ia_cloud/compare/v1.1.0...v2.0.0
 [1.1.0]: https://github.com/DavidBohorquez/industrialisation_ia_cloud/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/DavidBohorquez/industrialisation_ia_cloud/releases/tag/v1.0.0
