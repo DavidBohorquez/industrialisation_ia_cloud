@@ -1,10 +1,14 @@
 import os
+import uuid
 
 import pandas as pd
+import psycopg
 import pytest
+from psycopg.conninfo import make_conninfo
 
 from livraison_express.core.learning.ml_trainer import MLTrainer
 from livraison_express.infrastructure.dev.order_generator import generate_orders
+from livraison_express.infrastructure.postgres.postgres_delivery_store import create_schema
 from tests.erp_support import ErpTestTable
 
 
@@ -51,3 +55,25 @@ def erp_table(postgres_dsn):
     table = ErpTestTable.create(postgres_dsn)
     yield table
     table.drop()
+
+
+@pytest.fixture
+def deliveries_dsn(postgres_dsn):
+    """An empty deliveries database, in a schema of its own, dropped after the test."""
+    schema = f"test_{uuid.uuid4().hex[:12]}"
+    with psycopg.connect(postgres_dsn, autocommit=True) as admin:
+        admin.execute(f"CREATE SCHEMA {schema}")
+    dsn = make_conninfo(postgres_dsn, options=f"-c search_path={schema}")
+    create_schema(dsn)
+    yield dsn
+    with psycopg.connect(postgres_dsn, autocommit=True) as admin:
+        admin.execute(f"DROP SCHEMA {schema} CASCADE")
+
+
+@pytest.fixture(scope="session")
+def rabbitmq_url():
+    """A test broker. Tests that use it carry the `rabbitmq` marker."""
+    url = os.environ.get("TEST_RABBITMQ_URL")
+    if not url:
+        pytest.skip("TEST_RABBITMQ_URL is not set: no RabbitMQ broker to test against")
+    return url

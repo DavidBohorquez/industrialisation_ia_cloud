@@ -1,7 +1,7 @@
 from pathlib import Path
 from typing import Literal, Self
 
-from pydantic import Field, SecretStr, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -25,6 +25,8 @@ class Settings(BaseSettings):
         env_ignore_empty=True,
         extra="ignore",
         frozen=True,
+        # A rejected value may be a password: errors name the setting, not what it contained.
+        hide_input_in_errors=True,
     )
 
     order_source: OrderSource = "memory"
@@ -35,8 +37,23 @@ class Settings(BaseSettings):
     decision_threshold: float = Field(default=0.5, ge=0, le=1)
     random_state: int = 42
     log_level: LogLevel = "INFO"
+    # Streaming (ADR-0019): needed by the relay, worker and dashboard commands only.
+    rabbitmq_url: SecretStr | None = None
+    deliveries_dsn: SecretStr | None = None
+    relay_interval_seconds: float = Field(default=2, gt=0)
+    relay_batch_size: int = Field(default=100, ge=1)
+    # Asked by the browser (user name ignored). None: the dashboard is open to whoever reaches it.
+    dashboard_password: SecretStr | None = None
     mlflow_tracking_uri: str = f"sqlite:///{PROJECT_ROOT / 'mlflow.db'}"
     mlflow_artifact_location: str = str(PROJECT_ROOT / "mlruns")
+
+    @field_validator("dashboard_password")
+    @classmethod
+    def _password_is_ascii(cls, value: SecretStr | None) -> SecretStr | None:
+        # FastAPI decodes Basic credentials as ASCII: any other password could never match.
+        if value is not None and not value.get_secret_value().isascii():
+            raise ValueError("DASHBOARD_PASSWORD must only contain ASCII characters (no accents)")
+        return value
 
     @model_validator(mode="after")
     def _postgres_source_needs_a_dsn(self) -> Self:

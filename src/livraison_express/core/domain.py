@@ -1,4 +1,5 @@
 from dataclasses import asdict, dataclass
+from datetime import date, datetime
 from typing import Any, Protocol
 
 import numpy as np
@@ -49,3 +50,27 @@ class Factor:
 
     feature: str
     contribution: float
+
+
+@dataclass(frozen=True)
+class Delivery:
+    """An order scored on arrival, waiting for the logistician to prepare it."""
+
+    order: dict[str, Any]
+    prediction: Prediction
+    prepared_at: datetime | None = None
+
+    @property
+    def order_id(self) -> str:
+        return self.order["order_id"]
+
+    @property
+    def day(self) -> date:
+        return self.order["order_date"]
+
+
+@dataclass(frozen=True)
+class DaySummary:
+    day: date
+    total: int
+    to_prepare: int

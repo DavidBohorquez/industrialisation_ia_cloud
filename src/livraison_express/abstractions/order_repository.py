@@ -1,6 +1,17 @@
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
+
+
+@dataclass(frozen=True)
+class OrderPage:
+    """Orders that follow a given order_id, and where to continue from."""
+
+    orders: list[dict[str, Any]]
+    # Id of the last record read, None if there was none. Not the id of orders[-1]: that record
+    # may have been skipped, and a reader that did not move past it would read it forever.
+    last_order_id: str | None
 
 
 class OrderReader(ABC):
@@ -32,6 +43,22 @@ class OrderReader(ABC):
     @abstractmethod
     def get_training_data(self) -> list[dict[str, Any]]:
         """Orders whose outcome (express_eligible) is known, sorted by order_id."""
+
+
+class OrderFeed(ABC):
+    """New orders, page by page, for the streaming relay (ADR-0019).
+
+    Separate from OrderReader (ADR-0012: depend only on what you use): training never follows
+    new orders, the relay never reads a training set. Pages are sorted by order_id.
+    """
+
+    @abstractmethod
+    def get_after(self, order_id: str, limit: int) -> OrderPage:
+        """The next `limit` records whose id sorts after `order_id` ("" = from the beginning)."""
+
+    @abstractmethod
+    def last_order_id(self) -> str | None:
+        """The highest order_id in the store, None if it is empty."""
 
 
 class OrderWriter(ABC):

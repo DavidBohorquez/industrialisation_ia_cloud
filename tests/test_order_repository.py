@@ -83,6 +83,27 @@ def test_training_data_only_contains_orders_with_an_outcome(make_reader):
     assert reader.count() == 3
 
 
+def test_orders_are_read_page_by_page(make_reader):
+    reader = make_reader([order(f"ERP-{n}") for n in (3, 1, 2)])
+
+    first = reader.get_after("", limit=2)
+    second = reader.get_after(first.last_order_id, limit=2)
+    end = reader.get_after(second.last_order_id, limit=2)
+
+    assert [o["order_id"] for o in first.orders] == ["ERP-1", "ERP-2"]
+    assert [o["order_id"] for o in second.orders] == ["ERP-3"]
+    assert (end.orders, end.last_order_id) == ([], None)
+
+
+def test_last_order_id(make_reader):
+    # Same order as the pages: "a" sorts after "Z".
+    assert make_reader([order("Z-1"), order("a-1")]).last_order_id() == "a-1"
+
+
+def test_last_order_id_of_an_empty_store(make_reader):
+    assert make_reader([]).last_order_id() is None
+
+
 def test_returned_orders_are_copies(make_reader):
     reader = make_reader([ORDER])
 

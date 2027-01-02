@@ -1,6 +1,6 @@
 """Reads orders from the ERP's PostgreSQL database (a read replica, ADR-0009). Never writes.
 
-PostgresOrderReader implements OrderReader only, not OrderWriter: it has no `save` method, so
+PostgresOrderReader implements OrderReader and OrderFeed, not OrderWriter: it has no `save` method, so
 the application cannot write into the company's database by construction (ADR-0012).
 """
 
@@ -11,7 +11,12 @@ import psycopg
 from psycopg import sql
 from psycopg.rows import dict_row
 
-from livraison_express.abstractions.order_repository import OrderReader
+from livraison_express.abstractions.errors import TemporaryFailure
+from livraison_express.abstractions.order_repository import (
+    OrderFeed,
+    OrderPage,
+    OrderReader,
+)
 from livraison_express.infrastructure.postgres.erp_order_mapper import (
     ERP_COLUMNS,
     erp_row_to_order,
@@ -41,7 +46,7 @@ def connect_read_only(dsn: str) -> psycopg.Connection:
     return connection
 
 
-class PostgresOrderReader(OrderReader):
+class PostgresOrderReader(OrderReader, OrderFeed):
     """One short connection per call: nothing is held open between the steps of a job."""
 
     def __init__(self, dsn: str, schema: str = "public"):
@@ -54,6 +59,9 @@ class PostgresOrderReader(OrderReader):
             columns=columns, table=table
         )
         self._count = sql.SQL("SELECT count(*) AS orders FROM {table}").format(table=table)
+        self._last_id = sql.SQL(
+            'SELECT max(order_id COLLATE "C") AS last_id FROM {table}'
+        ).format(table=table)
 
     def get(self, order_id: str) -> dict[str, Any] | None:
         rows = self._fetch(self._select + sql.SQL(" WHERE order_id = %s"), (order_id,))
@@ -70,6 +78,24 @@ class PostgresOrderReader(OrderReader):
     def get_training_data(self) -> list[dict[str, Any]]:
         labelled = sql.SQL(" WHERE express_eligible IS NOT NULL")
         return self._translate(self._fetch(self._select + labelled + ORDER_BY_ID))
+
+    def get_after(self, order_id: str, limit: int) -> OrderPage:
+        query = self._select + sql.SQL(' WHERE order_id COLLATE "C" > %s') + ORDER_BY_ID
+        rows = self._poll(query + sql.SQL(" LIMIT %s"), (order_id, limit))
+        return OrderPage(
+            orders=self._translate(rows),
+            last_order_id=rows[-1]["order_id"] if rows else None,
+        )
+
+    def last_order_id(self) -> str | None:
+        return self._poll(self._last_id)[0]["last_id"]
+
+    def _poll(self, query: sql.Composable, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
+        """For the relay, which runs forever: an unreachable replica is retried, not fatal."""
+        try:
+            return self._fetch(query, params)
+        except psycopg.OperationalError as error:
+            raise TemporaryFailure(f"ERP replica: {error}") from error
 
     def _fetch(self, query: sql.Composable, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
         # The context manager ends the transaction and closes the connection.

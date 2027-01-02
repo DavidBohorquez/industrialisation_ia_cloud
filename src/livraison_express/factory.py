@@ -1,9 +1,13 @@
 from typing import assert_never
 
+from pydantic import SecretStr
+
+from livraison_express.abstractions.delivery_store import DeliveryStore, RelayPosition
 from livraison_express.abstractions.experiment_tracker import ExperimentTracker
 from livraison_express.abstractions.explanation_generator import ExplanationGenerator
 from livraison_express.abstractions.model_repository import ModelRepository
-from livraison_express.abstractions.order_repository import OrderReader
+from livraison_express.abstractions.order_queue import OrderConsumer, OrderPublisher
+from livraison_express.abstractions.order_repository import OrderFeed, OrderReader
 from livraison_express.config import Settings
 from livraison_express.core.explanation import TemplateExplanationGenerator
 from livraison_express.core.learning.ml_predict import MLPredict
@@ -60,3 +64,64 @@ def build_experiment_tracker(settings: Settings) -> ExperimentTracker:
         tracking_uri=settings.mlflow_tracking_uri,
         artifact_location=settings.mlflow_artifact_location,
     )
+
+
+# ---------- streaming (ADR-0019) ----------
+# Drivers are imported inside the functions: the API imports this module but uses neither
+# psycopg nor pika.
+
+
+def build_order_feed(settings: Settings) -> OrderFeed:
+    # The generated orders never change: a relay reading them would wait forever.
+    if settings.order_source != "postgres":
+        raise ValueError("Le relais lit l'ERP : ORDER_SOURCE=postgres est obligatoire.")
+
+    from livraison_express.infrastructure.postgres.postgres_order_reader import (
+        PostgresOrderReader,
+    )
+
+    return PostgresOrderReader(settings.postgres_dsn.get_secret_value())
+
+
+def build_order_publisher(settings: Settings) -> OrderPublisher:
+    from livraison_express.infrastructure.rabbitmq.rabbitmq_order_queue import (
+        RabbitMqOrderPublisher,
+    )
+
+    return RabbitMqOrderPublisher(_required(settings.rabbitmq_url, "RABBITMQ_URL"))
+
+
+def build_order_consumer(settings: Settings) -> OrderConsumer:
+    from livraison_express.infrastructure.rabbitmq.rabbitmq_order_queue import (
+        RabbitMqOrderConsumer,
+    )
+
+    return RabbitMqOrderConsumer(_required(settings.rabbitmq_url, "RABBITMQ_URL"))
+
+
+def build_delivery_store(settings: Settings) -> DeliveryStore:
+    from livraison_express.infrastructure.postgres.postgres_delivery_store import (
+        PostgresDeliveryStore,
+    )
+
+    return PostgresDeliveryStore(_required(settings.deliveries_dsn, "DELIVERIES_DSN"))
+
+
+def build_relay_position(settings: Settings) -> RelayPosition:
+    from livraison_express.infrastructure.postgres.postgres_delivery_store import (
+        PostgresRelayPosition,
+    )
+
+    return PostgresRelayPosition(_required(settings.deliveries_dsn, "DELIVERIES_DSN"))
+
+
+def create_deliveries_schema(settings: Settings) -> None:
+    from livraison_express.infrastructure.postgres.postgres_delivery_store import create_schema
+
+    create_schema(_required(settings.deliveries_dsn, "DELIVERIES_DSN"))
+
+
+def _required(value: SecretStr | None, name: str) -> str:
+    if value is None:
+        raise ValueError(f"{name} doit être défini pour cette commande (ADR-0019).")
+    return value.get_secret_value()
