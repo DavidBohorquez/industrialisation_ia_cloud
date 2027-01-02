@@ -44,7 +44,11 @@ def _channel(url: str, queue: str) -> Iterator[BlockingChannel]:
         # Declared by both sides with the same arguments: whichever starts first creates them.
         # Quorum queues are always durable: messages survive a broker restart.
         channel.queue_declare(
-            dead_letter_queue(queue), durable=True, arguments={"x-queue-type": "quorum"}
+            dead_letter_queue(queue),
+            durable=True,
+            # -1: no limit. By default RabbitMQ deletes a message returned 20 times, and looking
+            # at a queue from the management UI returns its messages.
+            arguments={"x-queue-type": "quorum", "x-delivery-limit": -1},
         )
         channel.queue_declare(
             queue,
@@ -63,7 +67,7 @@ def _channel(url: str, queue: str) -> Iterator[BlockingChannel]:
         yield channel
     # OSError: the broker's host name does not resolve, for example while it restarts.
     except (AMQPError, OSError) as error:
-        raise TemporaryFailure(f"RabbitMQ: {error or type(error).__name__}") from error
+        raise TemporaryFailure(f"RabbitMQ: {str(error) or type(error).__name__}") from error
     finally:
         if connection is not None and connection.is_open:
             connection.close()
@@ -77,17 +81,19 @@ class RabbitMqOrderPublisher(OrderPublisher):
         self._queue = queue
 
     def publish(self, orders: Sequence[Mapping[str, Any]]) -> None:
+        # All of them before sending any: a page that cannot be encoded must not be half sent.
+        messages = [(order["order_id"], encode(order)) for order in orders]
         with _channel(self._url, self._queue) as channel:
             # Each basic_publish now waits for the broker to confirm it has stored the message.
             channel.confirm_delivery()
-            for order in orders:
+            for order_id, body in messages:
                 channel.basic_publish(
                     exchange="",
                     routing_key=self._queue,
-                    body=encode(order),
+                    body=body,
                     properties=pika.BasicProperties(
                         content_type="application/json",
-                        message_id=order["order_id"],
+                        message_id=order_id,
                         delivery_mode=pika.DeliveryMode.Persistent,
                     ),
                     # An error instead of a silent loss if the queue does not exist.
@@ -113,6 +119,9 @@ class RabbitMqOrderConsumer(OrderConsumer):
             )
             logger.info("En attente de commandes sur %s", self._queue)
             channel.start_consuming()
+            # It also returns when the broker cancels the consumer: queue deleted, or an order
+            # held longer than the broker's limit (30 minutes) during a long database outage.
+            raise TemporaryFailure("RabbitMQ: consumer cancelled by the broker")
 
     def _process(
         self, channel: BlockingChannel, tag: int, body: bytes, handle: OrderHandler

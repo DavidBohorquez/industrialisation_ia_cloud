@@ -16,6 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- ERP rows without a usable `order_date`, or with a NaN or infinite number, are skipped with a warning by every reader, training included.
 - Settings errors no longer print the rejected value, which may be a password.
 
 ## [2.0.0] - 2026-12-31

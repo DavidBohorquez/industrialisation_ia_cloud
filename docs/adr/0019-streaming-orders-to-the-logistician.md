@@ -19,7 +19,7 @@ This is the hot path of a Lambda architecture. The cold path exists: Airflow ret
 |---|---|---|
 | The ERP publishes to the queue itself (event-based) | Fastest | Changes a system we do not own; it would write to two systems (database and queue) with no common transaction |
 | Change data capture (Debezium) | Reacts to every change, including updates | A Kafka Connect or Debezium server to run, and logical replication rights on the ERP's primary, which nobody owns (ADR-0009) |
-| **Poll the replica for ids above the last one seen (micro-batching)** | One indexed query on a server made for us; nothing changes in the ERP | Up to one interval of delay (2 s); sees new orders, not later changes to them |
+| **Poll the replica for ids above the last one seen (micro-batching)** | One short query on a server made for us; nothing changes in the ERP | Up to one interval of delay (2 s); sees new orders, not later changes to them |
 
 **What sits between the reader and the scoring?** No queue (one process does everything) would be enough for the volume: about one order per second, scored in a few milliseconds. The queue is there for decoupling: reading goes on while scoring is down or being updated, one bad order is set aside instead of blocking the others, and workers can be added. RabbitMQ rather than Kafka: one consumer per order, no need to replay history.
 
@@ -45,9 +45,9 @@ This is the hot path of a Lambda architecture. The cold path exists: Airflow ret
 
    A repeated order is ignored (`INSERT ... ON CONFLICT DO NOTHING`), so a delivery already marked as prepared stays so. The reverse order would lose orders.
 3. **Manual acknowledgement,** unlike the course's example (`auto_ack=True`), where RabbitMQ deletes a message when it sends it: a worker that dies while scoring would lose the order.
-4. **Three kinds of failure, three reactions** (contract of `OrderConsumer`): an order that can never be scored (`ValueError`) goes to the dead-letter queue; an unreachable database (`TemporaryFailure`) makes the worker wait and retry the same order; anything else is a bug, the worker stops, Docker restarts it, and after 6 deliveries of the same order RabbitMQ sets it aside.
+4. **Three kinds of failure, three reactions** (contract of `OrderConsumer`): an order that can never be scored (`ValueError`: every message is validated on arrival, types and ranges included) goes to the dead-letter queue; an unreachable database (`TemporaryFailure`) makes the worker wait and retry the same order; anything else is a bug, the worker stops, Docker restarts it, and after 6 deliveries of the same order RabbitMQ sets it aside.
 5. **One unacknowledged order at a time** (`prefetch_count=1`). Measured on RabbitMQ 4.4: when a consumer dies, the delivery count of every order it holds goes up. With more, an order that crashes the worker would drag its healthy neighbours to the dead-letter queue.
-6. **The position moves past rows that cannot be translated** (`OrderPage.last_order_id` is the last row read, not the last order kept). Otherwise one bad row would block the stream forever. These rows are logged by the reader.
+6. **The position moves past rows that cannot be translated** (`OrderPage.last_order_id` is the last row read, not the last order kept). Otherwise one bad row would block the stream forever. These rows are logged by the reader: unknown category, no date, or a number that is NaN or infinite.
 7. **First start: the history is skipped.** The relay starts after the highest id present, because orders from past years are not work to prepare.
 8. **Our own database** (`DELIVERIES_DSN`) holds the deliveries and the relay's position: "prepared" is written by us, and nothing of ours is written in the ERP.
 9. **"Today" is the latest day received,** because the simulator has its own clock. The screen also says how many orders of earlier days remain. In the simulator, a batch was a whole day; `ORDERS_PER_DAY` spreads a day over several batches.
@@ -60,6 +60,7 @@ This is the hot path of a Lambda architecture. The cold path exists: Airflow ret
 - An order keeps the prediction of its arrival and the `model_version` that made it; a new model only scores the next orders.
 - After a crash, orders can arrive in a different sequence. Nothing depends on it: the screen sorts them.
 - Nothing empties `orders.to-score.dead` or alerts on its length: for now, look at it in RabbitMQ's management UI. This belongs to the observability session.
+- Each read scans the whole `orders` table: its primary key index uses the database's collation, and the relay compares ids byte by byte (`COLLATE "C"`, ADR-0012). About 1 ms for 11,000 rows; a much larger table would need an index on `order_id COLLATE "C"`, created by the owner of the ERP.
 - The dashboard queries its database once per second for each open screen: fine for a few screens, not for hundreds.
 - One RabbitMQ node: messages survive a restart of the broker, not the loss of its disk. Orders already published but not scored would then be missing; setting the position back republishes them, and duplicates are ignored.
 - No distributed computing (Spark, Hadoop; slides "Calcul Distrib"). Cleaning and training take about 9 s for 3,000,000 synthetic orders on a laptop, and the simulator's history has 11,000. To reconsider when the data no longer fits in one machine's memory.

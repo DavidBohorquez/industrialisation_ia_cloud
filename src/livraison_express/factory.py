@@ -31,7 +31,7 @@ def build_order_reader(settings: Settings) -> OrderReader:
             )
 
             # Settings guarantee the DSN is set when the source is postgres.
-            return PostgresOrderReader(settings.postgres_dsn.get_secret_value())
+            return PostgresOrderReader(_postgres_dsn(settings.postgres_dsn, "POSTGRES_DSN"))
         case _:
             assert_never(settings.order_source)
 
@@ -80,7 +80,7 @@ def build_order_feed(settings: Settings) -> OrderFeed:
         PostgresOrderReader,
     )
 
-    return PostgresOrderReader(settings.postgres_dsn.get_secret_value())
+    return PostgresOrderReader(_postgres_dsn(settings.postgres_dsn, "POSTGRES_DSN"))
 
 
 def build_order_publisher(settings: Settings) -> OrderPublisher:
@@ -88,7 +88,7 @@ def build_order_publisher(settings: Settings) -> OrderPublisher:
         RabbitMqOrderPublisher,
     )
 
-    return RabbitMqOrderPublisher(_required(settings.rabbitmq_url, "RABBITMQ_URL"))
+    return RabbitMqOrderPublisher(_rabbitmq_url(settings))
 
 
 def build_order_consumer(settings: Settings) -> OrderConsumer:
@@ -96,7 +96,7 @@ def build_order_consumer(settings: Settings) -> OrderConsumer:
         RabbitMqOrderConsumer,
     )
 
-    return RabbitMqOrderConsumer(_required(settings.rabbitmq_url, "RABBITMQ_URL"))
+    return RabbitMqOrderConsumer(_rabbitmq_url(settings))
 
 
 def build_delivery_store(settings: Settings) -> DeliveryStore:
@@ -104,7 +104,7 @@ def build_delivery_store(settings: Settings) -> DeliveryStore:
         PostgresDeliveryStore,
     )
 
-    return PostgresDeliveryStore(_required(settings.deliveries_dsn, "DELIVERIES_DSN"))
+    return PostgresDeliveryStore(_postgres_dsn(settings.deliveries_dsn, "DELIVERIES_DSN"))
 
 
 def build_relay_position(settings: Settings) -> RelayPosition:
@@ -112,13 +112,40 @@ def build_relay_position(settings: Settings) -> RelayPosition:
         PostgresRelayPosition,
     )
 
-    return PostgresRelayPosition(_required(settings.deliveries_dsn, "DELIVERIES_DSN"))
+    return PostgresRelayPosition(_postgres_dsn(settings.deliveries_dsn, "DELIVERIES_DSN"))
 
 
 def create_deliveries_schema(settings: Settings) -> None:
     from livraison_express.infrastructure.postgres.postgres_delivery_store import create_schema
 
-    create_schema(_required(settings.deliveries_dsn, "DELIVERIES_DSN"))
+    create_schema(_postgres_dsn(settings.deliveries_dsn, "DELIVERIES_DSN"))
+
+
+# Drivers quote parts of a malformed URL, password included, in their errors. Checked here first,
+# with a message that only names the setting ("from None": no original error in a traceback).
+
+
+def _postgres_dsn(value: SecretStr | None, name: str) -> str:
+    import psycopg
+    from psycopg.conninfo import conninfo_to_dict
+
+    dsn = _required(value, name)
+    try:
+        conninfo_to_dict(dsn)
+    except psycopg.Error:
+        raise ValueError(f"{name} n'est pas une adresse PostgreSQL valide.") from None
+    return dsn
+
+
+def _rabbitmq_url(settings: Settings) -> str:
+    import pika
+
+    url = _required(settings.rabbitmq_url, "RABBITMQ_URL")
+    try:
+        pika.URLParameters(url)
+    except Exception:
+        raise ValueError("RABBITMQ_URL n'est pas une adresse AMQP valide.") from None
+    return url
 
 
 def _required(value: SecretStr | None, name: str) -> str:

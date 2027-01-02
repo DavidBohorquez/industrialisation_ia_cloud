@@ -30,17 +30,44 @@ def test_an_order_survives_the_trip():
         b"{}",
         json.dumps({"order_id": "X", "hour": 1}).encode(),
         json.dumps({"order_id": "X", "order_date": "yesterday", "hour": 1}).encode(),
-        json.dumps({"order_id": "X", "order_date": "2026-11-20", "hour": 24}).encode(),
-        json.dumps({"order_id": 3, "order_date": "2026-11-20", "hour": 1}).encode(),
+        b"[" * 100_000,
+        *(
+            json.dumps(json.loads(encode(ORDER)) | change).encode()
+            for change in (
+                {"hour": 24},
+                {"order_id": 3},
+                {"order_id": "A\x00B"},
+                {"order_id": "A" * 65},
+                {"order_id": "\ud800"},
+                {"distance_km": float("nan")},
+                {"distance_km": float("inf")},
+                {"distance_km": -5},
+                {"distance_km": "5"},
+                {"distance_km": None},
+                {"distance_km": {}},
+                {"day_of_week": 99},
+                {"hour": 10**400},
+                {"weather": ["normal"]},
+                {"weather": "hail"},
+            )
+        ),
     ],
+    ids=lambda body: body[:20].decode("ascii", "replace") if len(body) < 50 else None,
 )
 def test_a_body_that_is_not_an_order_is_a_value_error(body):
     with pytest.raises(ValueError):
         decode(body)
 
 
+def test_unknown_fields_are_dropped():
+    message = json.loads(encode(ORDER)) | {"note": "\x00"}
+
+    assert decode(json.dumps(message).encode()) == ORDER
+
+
 def test_an_unreachable_broker_is_a_temporary_failure():
-    with pytest.raises(TemporaryFailure):
+    # The reason is never empty: pika's own logs are silenced.
+    with pytest.raises(TemporaryFailure, match=r"RabbitMQ: \w+"):
         RabbitMqOrderPublisher("amqp://127.0.0.1:1/").publish([ORDER])
 
 
@@ -195,3 +222,41 @@ def test_an_order_that_keeps_crashing_the_worker_is_set_aside(broker):
     seen = []
     consume(broker, handled_until(seen, "END"))
     assert seen == ["ERP-1"]
+
+
+@pytest.mark.rabbitmq
+def test_a_page_that_cannot_be_encoded_is_not_half_sent(broker):
+    url, queue, channel = broker
+    publisher = RabbitMqOrderPublisher(url, queue)
+    publisher.publish([])  # creates the queues
+
+    with pytest.raises(ValueError):
+        publisher.publish([ORDER, {**ORDER, "distance_km": float("nan")}])
+
+    assert channel.queue_declare(queue, passive=True).method.message_count == 0
+
+
+@pytest.mark.rabbitmq
+def test_a_consumer_cancelled_by_the_broker_is_a_temporary_failure(broker):
+    url, queue, channel = broker
+    RabbitMqOrderPublisher(url, queue).publish(orders("ERP-1"))
+
+    def handle(order):
+        channel.queue_delete(queue)  # the broker cancels the consumer
+
+    with pytest.raises(TemporaryFailure, match="cancelled"):
+        RabbitMqOrderConsumer(url, queue).consume(handle)
+
+
+@pytest.mark.rabbitmq
+def test_looking_at_a_dead_letter_many_times_does_not_delete_it(broker):
+    url, queue, channel = broker
+    RabbitMqOrderPublisher(url, queue).publish([])
+    channel.basic_publish("", dead_letter_queue(queue), b"bad")
+
+    for _ in range(25):  # RabbitMQ's default limit is 20
+        while (got := channel.basic_get(dead_letter_queue(queue)))[0] is None:
+            channel.connection.sleep(0.02)
+        channel.basic_reject(got[0].delivery_tag, requeue=True)
+
+    assert dead_letters(broker, expected=1) == [b"bad"]

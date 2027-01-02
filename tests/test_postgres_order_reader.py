@@ -55,8 +55,14 @@ def test_an_unreachable_replica_is_a_temporary_failure_for_the_relay():
 def test_a_page_of_untranslatable_rows_still_moves_forward(erp_table):
     # Otherwise the relay would read the same bad rows forever and never reach ERP-3.
     erp_table.insert(
-        [erp_row("ERP-1", weather="hail"), erp_row("ERP-2", weather="hail"), erp_row("ERP-3")]
+        [erp_row("ERP-1", weather="hail"), erp_row("ERP-2"), erp_row("ERP-3")]
     )
+    with psycopg.connect(erp_table.dsn) as admin:
+        admin.execute(
+            sql.SQL("UPDATE {} SET order_date = 'infinity' WHERE order_id = 'ERP-2'").format(
+                erp_table.identifier
+            )
+        )
     page = erp_table.reader().get_after("", limit=2)
 
     assert (page.orders, page.last_order_id) == ([], "ERP-2")

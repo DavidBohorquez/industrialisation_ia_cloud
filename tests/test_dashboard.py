@@ -127,3 +127,9 @@ def test_the_page_is_told_when_the_database_is_unreachable():
     event = asyncio.run(anext(_events(BrokenStore(), None, refresh=0.01)))
 
     assert event.startswith("event: unavailable\n")
+
+
+def test_an_impossible_order_id_is_refused(client):
+    response = client.put("/deliveries/a%00b/prepared", json={"prepared": True}, headers=CLICK)
+
+    assert response.status_code == 422

@@ -1,5 +1,6 @@
 from datetime import date, timedelta
 
+import psycopg
 import pytest
 
 from livraison_express.abstractions.errors import TemporaryFailure
@@ -8,6 +9,7 @@ from livraison_express.infrastructure.dev.in_memory_delivery_store import (
     InMemoryDeliveryStore,
     InMemoryRelayPosition,
 )
+from livraison_express.infrastructure.postgres import postgres_delivery_store
 from livraison_express.infrastructure.postgres.postgres_delivery_store import (
     PostgresDeliveryStore,
     PostgresRelayPosition,
@@ -126,3 +128,27 @@ def test_schema_can_be_created_again(deliveries_dsn):
 def test_an_unreachable_database_is_a_temporary_failure():
     with pytest.raises(TemporaryFailure):
         PostgresDeliveryStore("postgresql://nobody@127.0.0.1:1/none").days()
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("order_id", ["A\x00B", "".join(map(chr, range(0x4E00, 0x4E00 + 9000)))])
+def test_a_value_the_database_can_never_store_is_not_temporary(deliveries_dsn, order_id):
+    # Retried forever, it would block every order behind it.
+    with pytest.raises(ValueError):
+        PostgresDeliveryStore(deliveries_dsn).add(delivery(order_id))
+
+
+@pytest.mark.postgres
+def test_missing_tables_are_a_temporary_failure(postgres_dsn):
+    with pytest.raises(TemporaryFailure):
+        PostgresDeliveryStore(postgres_dsn).days()
+
+
+@pytest.mark.postgres
+def test_a_locked_table_is_a_temporary_failure(deliveries_dsn, monkeypatch):
+    monkeypatch.setattr(postgres_delivery_store, "STATEMENT_TIMEOUT", "100ms")
+
+    with psycopg.connect(deliveries_dsn) as blocker:
+        blocker.execute("LOCK TABLE deliveries")
+        with pytest.raises(TemporaryFailure):
+            PostgresDeliveryStore(deliveries_dsn).days()

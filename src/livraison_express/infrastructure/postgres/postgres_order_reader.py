@@ -32,6 +32,13 @@ MAX_IDS_LOGGED = 3
 # whatever its locale (the contract sorts by order_id).
 ORDER_BY_ID = sql.SQL(' ORDER BY order_id COLLATE "C"')
 
+# PostgreSQL dates go beyond Python's ('infinity', year 10000), and psycopg then fails on the
+# whole result. Read as NULL, such a date only rejects its own row (erp_order_mapper).
+READABLE_DATE = sql.SQL(
+    "CASE WHEN order_date BETWEEN DATE '0001-01-01' AND DATE '9999-12-31' "
+    "THEN order_date END AS order_date"
+)
+
 
 def connect_read_only(dsn: str) -> psycopg.Connection:
     """Open a connection whose transactions are all READ ONLY: PostgreSQL rejects any write.
@@ -53,7 +60,10 @@ class PostgresOrderReader(OrderReader, OrderFeed):
         # The DSN holds a password: kept private, never logged, not part of repr().
         self._dsn = dsn
         table = sql.Identifier(schema, TABLE)
-        columns = sql.SQL(", ").join(sql.Identifier(column) for column in ERP_COLUMNS)
+        columns = sql.SQL(", ").join(
+            READABLE_DATE if column == "order_date" else sql.Identifier(column)
+            for column in ERP_COLUMNS
+        )
         # Explicit columns: a column the ERP adds later does not change what is read.
         self._select = sql.SQL("SELECT {columns} FROM {table}").format(
             columns=columns, table=table

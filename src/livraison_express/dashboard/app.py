@@ -15,7 +15,7 @@ from datetime import date
 from importlib.resources import files
 from typing import Annotated, Any
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
+from fastapi import Depends, FastAPI, Header, HTTPException, Path, Request, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
@@ -77,8 +77,9 @@ def create_dashboard(
             {"detail": "Base des livraisons indisponible."}, status.HTTP_503_SERVICE_UNAVAILABLE
         )
 
+    # async: answered by the event loop itself, even if every thread waits for the database.
     @app.get("/health")
-    def liveness() -> dict[str, str]:
+    async def liveness() -> dict[str, str]:
         return {"status": "alive"}
 
     @app.get("/health/ready")
@@ -100,7 +101,7 @@ def create_dashboard(
         status_code=status.HTTP_204_NO_CONTENT,
     )
     def set_prepared(
-        order_id: str,
+        order_id: Annotated[str, Path(pattern=r"^[A-Za-z0-9_.-]{1,64}$")],
         body: PreparedRequest,
         # Another site open in the same browser cannot add this header to a request (the browser
         # asks this app first, which refuses): it cannot click in the logistician's name (CSRF).

@@ -18,6 +18,8 @@ from livraison_express.abstractions.errors import TemporaryFailure
 from livraison_express.core.domain import DaySummary, Delivery, Prediction
 
 CONNECT_TIMEOUT_SECONDS = 5
+# A query that waits longer (a locked table) fails as a TemporaryFailure.
+STATEMENT_TIMEOUT = "5s"
 
 # Any constant: the relay, the worker and the dashboard start together and create the tables
 # at the same time. CREATE TABLE IF NOT EXISTS alone can fail when two sessions race.
@@ -52,8 +54,13 @@ def _transaction(dsn: str) -> Iterator[psycopg.Connection]:
         with psycopg.connect(
             dsn, row_factory=dict_row, connect_timeout=CONNECT_TIMEOUT_SECONDS
         ) as connection:
+            connection.execute(f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT}'")
             yield connection
-    except psycopg.OperationalError as error:
+    # Before OperationalError, its parent class: a value too large for an index will never fit.
+    except (psycopg.DataError, psycopg.errors.ProgramLimitExceeded) as error:
+        raise ValueError(f"the database cannot store this value: {error}") from error
+    # UndefinedTable: the relay or the worker has not created the tables yet.
+    except (psycopg.OperationalError, psycopg.errors.UndefinedTable) as error:
         raise TemporaryFailure(f"deliveries database: {error}") from error
 
 
