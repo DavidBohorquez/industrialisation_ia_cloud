@@ -3,7 +3,7 @@
   "info": {
     "title": "Express Delivery Eligibility API",
     "description": "Predicts whether an order can be delivered express (same day). Decision aid only: it does not replace business rules.",
-    "version": "2.0.0"
+    "version": "2.1.0"
   },
   "paths": {
     "/health": {
@@ -76,6 +76,16 @@
               }
             }
           },
+          "401": {
+            "description": "Missing or invalid API key.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "503": {
             "description": "No model is loaded.",
             "content": {
@@ -86,7 +96,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "ApiKey": []
+          }
+        ]
       }
     },
     "/v1/predictions": {
@@ -96,6 +111,11 @@
         ],
         "summary": "Predict",
         "operationId": "predict_v1_predictions_post",
+        "security": [
+          {
+            "ApiKey": []
+          }
+        ],
         "parameters": [
           {
             "name": "explain",
@@ -125,6 +145,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/PredictionResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid API key.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -159,6 +189,11 @@
         ],
         "summary": "Predict Batch",
         "operationId": "predict_batch_v1_predictions_batch_post",
+        "security": [
+          {
+            "ApiKey": []
+          }
+        ],
         "parameters": [
           {
             "name": "explain",
@@ -188,6 +223,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/BatchResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid API key.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -659,6 +704,14 @@
           "type"
         ],
         "title": "ValidationError"
+      }
+    },
+    "securitySchemes": {
+      "ApiKey": {
+        "type": "apiKey",
+        "description": "Required when the server sets API_KEYS (always in production).",
+        "in": "header",
+        "name": "X-API-Key"
       }
     }
   }
