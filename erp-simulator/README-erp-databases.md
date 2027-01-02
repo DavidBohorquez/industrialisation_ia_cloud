@@ -134,6 +134,13 @@ bases. Les réglages sont modifiables sans changer le code :
 BATCH_SIZE=20 INTERVAL_SECONDS=10 docker compose -f docker-compose.erp.yml up --build
 ```
 
+Par défaut, chaque lot fait avancer la date simulée d'un jour. `ORDERS_PER_DAY` répartit
+une journée sur plusieurs lots, par exemple 60 commandes par jour, deux à la fois :
+
+```bash
+BATCH_SIZE=2 ORDERS_PER_DAY=60 docker compose -f docker-compose.erp.yml up --build
+```
+
 Le volume est configurable. Mettre une valeur à `0` rend le flux correspondant
 illimité ; une valeur positive le borne :
 

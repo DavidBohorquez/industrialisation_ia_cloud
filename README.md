@@ -120,6 +120,8 @@ python -m livraison_express.api.export_openapi                           # regen
 python -m pytest                                                         # run the tests
 TEST_POSTGRES_DSN=postgresql://postgres:test@127.0.0.1:55440/livraison_express \
   python -m pytest -m postgres                                           # PostgreSQL tests (see below)
+TEST_RABBITMQ_URL=amqp://test:test@127.0.0.1:55672/ \
+  python -m pytest -m rabbitmq                                           # queue tests (see Streaming)
 ruff check .                                                             # lint (rules in pyproject.toml)
 ```
 
@@ -244,6 +246,39 @@ Settings, in `orchestration/airflow/.env` (the first three can also be changed f
 
 **Security:** the Airflow worker mounts the host's Docker socket to start the training container, which is root-equivalent on the host. This is acceptable on a developer machine (UI on `127.0.0.1` only); in the cloud, the `KubernetesPodOperator` runs the same image without a socket (ADR-0014).
 
+## Streaming: the logistician's screen
+
+New ERP orders appear, already scored, on a web page where the logistician marks them as prepared ([ADR-0019](docs/adr/0019-streaming-orders-to-the-logistician.md)). Three commands of the serving image, around a RabbitMQ queue:
+
+```
+ ERP replica ──► relay ──► RabbitMQ ──► worker ──► deliveries-db ──► dashboard ══► browser
+              new orders,   one order   scores,     (our own          live updates
+              every 2 s     at a time   stores      PostgreSQL)       (Server-Sent Events)
+```
+
+Try it in the test environment. The first two settings make a simulated day last a few minutes (60 orders, 2 at a time); without them, a day is one batch of 5 orders:
+
+```bash
+export BATCH_SIZE=2 ORDERS_PER_DAY=60
+docker network create livraison-net                                   # once
+docker compose -f docker-compose.test.yml up -d --build --wait postgres postgres-replica mongodb
+docker compose -f docker-compose.test.yml up -d erp-simulator
+docker compose -f docker-compose.test.yml run --rm train              # the worker needs a model
+docker compose -f docker-compose.test.yml up -d --wait relay worker dashboard
+```
+
+- **Screen:** http://127.0.0.1:8002. Set `DASHBOARD_PASSWORD` to require a password (any user name).
+- **Queues:** http://127.0.0.1:15672 (`livraison` / `livraison`). `orders.to-score` holds the orders waiting, `orders.to-score.dead` those that could not be scored.
+- **See the decoupling:** `docker compose -f docker-compose.test.yml stop worker`, watch the orders pile up in the queue, then `start worker`: they are all scored, none is lost.
+
+The tests marked `rabbitmq` need a throwaway broker; they are skipped when `TEST_RABBITMQ_URL` is not set:
+
+```bash
+docker run -d --name mqtest -e RABBITMQ_DEFAULT_USER=test -e RABBITMQ_DEFAULT_PASS=test -p 127.0.0.1:55672:5672 rabbitmq:4.4-management
+TEST_RABBITMQ_URL=amqp://test:test@127.0.0.1:55672/ python -m pytest -m rabbitmq    # once it has started, ~10 s
+docker rm -f mqtest
+```
+
 ## Configuration
 
 Settings are read by `src/livraison_express/config.py` (`pydantic-settings`), in this priority order: environment variables, then a `.env` file at the project root, then the defaults below. Copy `.env.example` to `.env` to change them locally. Invalid values (e.g. `DECISION_THRESHOLD=abc`, or `ORDER_SOURCE=postgres` without `POSTGRES_DSN`) stop the program at startup with a clear message.
@@ -259,6 +294,11 @@ Each dependency has its own setting, not one environment name for all of them ([
 | `DECISION_THRESHOLD` | `0.5` | Probability from which an order is eligible (0 to 1) |
 | `RANDOM_STATE` | `42` | Seed for data generation, split and model |
 | `LOG_LEVEL` | `INFO` | Minimum level of log messages shown: `DEBUG`, `INFO`, `WARNING`, `ERROR` |
+| `RABBITMQ_URL` | none | Required by `relay` and `worker`: `amqp://<user>:<password>@<host>:5672/`. A secret |
+| `DELIVERIES_DSN` | none | Required by `relay`, `worker` and `dashboard`: the application's own PostgreSQL database, not the ERP's. A secret |
+| `RELAY_INTERVAL_SECONDS` | `2` | Pause between two reads of the ERP by the relay |
+| `RELAY_BATCH_SIZE` | `100` | Most orders published per read |
+| `DASHBOARD_PASSWORD` | none | Password of the logistician's screen (ASCII); none = open |
 | `MLFLOW_TRACKING_URI` | `sqlite:///<project>/mlflow.db` | Where training runs are recorded (`mlflow ui --backend-store-uri sqlite:///mlflow.db`) |
 | `MLFLOW_ARTIFACT_LOCATION` | `<project>/mlruns` | Where MLflow stores run files (model, model card) |
 
@@ -300,7 +340,7 @@ docker rm -f pgtest
 │   └── dags/retrain_express_model.py # retraining DAG: count labels -> threshold -> training image
 ├── src/livraison_express/
 │   ├── __main__.py                   # entry point: python -m livraison_express
-│   ├── cli.py                        # commands serve / train / predict / predict-batch
+│   ├── cli.py                        # commands serve / train / predict / predict-batch / relay / worker / dashboard
 │   ├── config.py                     # settings: environment variables, .env, defaults
 │   ├── logging_config.py             # LOG_LEVEL and log format
 │   ├── factory.py                    # picks the implementation for each abstraction (from settings)
@@ -309,9 +349,13 @@ docker rm -f pgtest
 │   │   ├── schemas.py                # Pydantic models = OpenAPI contract
 │   │   ├── main.py                   # app instance for uvicorn
 │   │   └── export_openapi.py         # writes docs/openapi.json
+│   ├── dashboard/                    # the logistician's screen (FastAPI + index.html)
 │   ├── abstractions/
 │   │   ├── model_repository.py       # ModelRepository (ABC)
-│   │   ├── order_repository.py       # OrderReader, OrderWriter, OrderRepository (ABCs): orders as dicts
+│   │   ├── order_repository.py       # OrderReader, OrderFeed, OrderWriter, OrderRepository (ABCs): orders as dicts
+│   │   ├── order_queue.py            # OrderPublisher, OrderConsumer (ABCs)
+│   │   ├── delivery_store.py         # DeliveryStore, RelayPosition (ABCs)
+│   │   ├── errors.py                 # TemporaryFailure: a dependency is down, retry
 │   │   ├── explanation_generator.py  # ExplanationGenerator (ABC)
 │   │   └── experiment_tracker.py     # ExperimentTracker (ABC)
 │   ├── core/
@@ -319,6 +363,7 @@ docker rm -f pgtest
 │   │   ├── features.py               # feature contract: lists and allowed categories
 │   │   ├── data_quality.py           # validation and cleaning
 │   │   ├── training.py               # run_training: the training job (data -> save -> track)
+│   │   ├── streaming.py              # relay_new_orders, DeliveryScorer
 │   │   ├── explanation.py            # contributions + TemplateExplanationGenerator
 │   │   └── learning/
 │   │       ├── ml_pipeline.py            # MLPipeline: preprocessing + logistic regression
@@ -331,9 +376,11 @@ docker rm -f pgtest
 │       │   ├── order_generator.py            # generate_orders(): synthetic labelled orders
 │       │   ├── in_memory_order_repository.py # InMemoryOrderRepository (read + write)
 │       │   └── file_model_repository.py      # FileModelRepository
+│       ├── rabbitmq/                 # queue, message format, dead letters
 │       └── postgres/
 │           ├── erp_order_mapper.py           # ERP row -> canonical order (anti-corruption layer)
-│           └── postgres_order_reader.py      # PostgresOrderReader: reads the ERP, cannot write
+│           ├── postgres_order_reader.py      # PostgresOrderReader: reads the ERP, cannot write
+│           └── postgres_delivery_store.py    # our own database: deliveries, relay position
 ├── tests/
 ├── examples/                         # sample inputs
 ├── docs/
@@ -374,6 +421,7 @@ Decisions are recorded in `docs/adr/`:
 - [ADR-0012](docs/adr/0012-read-only-order-reader.md): `OrderReader` and `OrderWriter` split; `PostgresOrderReader` reads the ERP and cannot write (no `save`, read-only connection and role)
 - [ADR-0013](docs/adr/0013-per-dependency-settings.md): one setting per dependency (`ORDER_SOURCE`, `POSTGRES_DSN`) instead of the `APP_ENV` profile
 - [ADR-0014](docs/adr/0014-airflow-retraining.md): Airflow (official CeleryExecutor compose) retrains the model when enough new labelled orders arrived, by running the training image; promotion stays manual
+- [ADR-0019](docs/adr/0019-streaming-orders-to-the-logistician.md): new orders streamed through RabbitMQ, scored, and shown live to the logistician; no distributed computing
 
 ## Status
 
@@ -392,6 +440,7 @@ Decisions are recorded in `docs/adr/`:
 - [x] Release pipeline (images published on each version tag)
 - [x] ERP data source (PostgreSQL read replica) and test / production compose files
 - [x] Retraining orchestrated by Airflow
+- [x] Streaming: live screen of the deliveries to prepare (RabbitMQ)
 
 ## Limitations
 

@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Streaming of new ERP orders to a logistician's screen ([ADR-0019](docs/adr/0019-streaming-orders-to-the-logistician.md)): commands `relay` (ERP replica to RabbitMQ), `worker` (scores each order and stores it) and `dashboard` (web page updated live, where orders are marked as prepared). Settings `RABBITMQ_URL`, `DELIVERIES_DSN`, `RELAY_INTERVAL_SECONDS`, `RELAY_BATCH_SIZE`, `DASHBOARD_PASSWORD`.
+- RabbitMQ, a deliveries database and the three streaming services in `docker-compose.test.yml`.
+- `OrderFeed` interface, implemented by `PostgresOrderReader`: orders page by page after a given id.
+- `ORDERS_PER_DAY` in the ERP simulator: spreads a simulated day over several batches (default: one batch per day, as before).
+- `pika` dependency (RabbitMQ client), never imported by the API. Tests marked `rabbitmq`, run in the CI job `postgres tests`.
+
+### Changed
+
+- Settings errors no longer print the rejected value, which may be a password.
+
 ## [2.0.0] - 2026-12-31
 
 ### Added
