@@ -15,7 +15,11 @@ ENV_KEYS = [
     "LOG_LEVEL",
     "MLFLOW_TRACKING_URI",
     "MLFLOW_ARTIFACT_LOCATION",
+    "API_KEYS",
 ]
+
+KEY_A = "a" * 32
+KEY_B = "b" * 32
 
 
 @pytest.fixture(autouse=True)
@@ -36,6 +40,7 @@ def test_defaults_without_environment():
     assert settings.log_level == "INFO"
     assert settings.mlflow_tracking_uri == f"sqlite:///{PROJECT_ROOT / 'mlflow.db'}"
     assert settings.mlflow_artifact_location == str(PROJECT_ROOT / "mlruns")
+    assert settings.api_keys == ()
 
 
 def test_environment_variables_override_defaults(monkeypatch):
@@ -136,3 +141,58 @@ def test_dsn_alone_does_not_change_the_source(monkeypatch):
     monkeypatch.setenv("POSTGRES_DSN", "postgresql://reader:secret@db:5432/orders")
 
     assert Settings(_env_file=None).order_source == "memory"
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (KEY_A, [KEY_A]),
+        (f"{KEY_A},{KEY_B}", [KEY_A, KEY_B]),
+        (f" {KEY_A} , {KEY_B} ,", [KEY_A, KEY_B]),
+        ("", []),
+    ],
+)
+def test_api_keys_are_comma_separated(monkeypatch, value, expected):
+    monkeypatch.setenv("API_KEYS", value)
+
+    settings = Settings(_env_file=None)
+
+    assert [key.get_secret_value() for key in settings.api_keys] == expected
+
+
+@pytest.mark.parametrize("value", [" ", ",", "CHANGE_ME", f"{KEY_A},short", "é" * 32])
+def test_unusable_api_keys_stop_the_program(monkeypatch, value):
+    # Fail closed: a typo must not start an API without authentication.
+    monkeypatch.setenv("API_KEYS", value)
+
+    with pytest.raises(ValidationError, match="api_keys"):
+        Settings(_env_file=None)
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        {"API_KEYS": "s3cr3t-too-short"},
+        {"DECISION_THRESHOLD": "2"},
+        # Raised on the whole model, whose raw input contains every other setting.
+        {"ORDER_SOURCE": "postgres"},
+    ],
+)
+def test_api_keys_are_never_shown_in_errors(monkeypatch, broken):
+    monkeypatch.setenv("API_KEYS", "s3cr3t-" + KEY_A)
+    for key, value in broken.items():
+        monkeypatch.setenv(key, value)
+
+    with pytest.raises(ValidationError) as error:
+        Settings(_env_file=None)
+    assert "s3cr3t" not in str(error.value)
+
+
+def test_api_keys_are_never_shown_in_repr(monkeypatch):
+    monkeypatch.setenv("API_KEYS", KEY_A)
+
+    settings = Settings(_env_file=None)
+
+    assert KEY_A not in repr(settings)
+    assert KEY_A not in str(settings.model_dump())
+    assert KEY_A not in settings.model_dump_json()

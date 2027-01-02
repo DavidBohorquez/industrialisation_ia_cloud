@@ -25,6 +25,10 @@ notebooks/mlruns/
 orchestration/airflow/logs/
 orchestration/airflow/config/airflow.cfg
 
+# Which colour is live and what each one runs, on this host (scripts/deploy.sh)
+deploy/state/*
+!deploy/state/.gitkeep
+
 # Secrets and local settings (.env.example documents the keys and is committed)
 .env
 .env.*

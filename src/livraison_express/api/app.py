@@ -1,10 +1,11 @@
 import logging
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Request, Response, status
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
+from pydantic import SecretStr
 
 from livraison_express.abstractions.explanation_generator import ExplanationGenerator
 from livraison_express.api.schemas import (
@@ -18,26 +19,36 @@ from livraison_express.api.schemas import (
     PredictionResponse,
     ReadinessResponse,
 )
+from livraison_express.api.security import require_api_key
 from livraison_express.core.domain import Prediction
 from livraison_express.core.learning.ml_predict import MLPredict
 
-API_VERSION = "2.0.0"
+API_VERSION = "2.1.0"
 MAX_BATCH_SIZE = 1000
 
 logger = logging.getLogger(__name__)
 
+UNAUTHORIZED = {401: {"model": ErrorResponse, "description": "Missing or invalid API key."}}
 UNAVAILABLE = {503: {"model": ErrorResponse, "description": "No model is loaded."}}
 
 
 def create_app(
     predictor: MLPredict | None,
     explainer: ExplanationGenerator,
+    api_keys: Sequence[SecretStr] = (),
 ) -> FastAPI:
     app = FastAPI(
         title="Express Delivery Eligibility API",
         version=API_VERSION,
         description="Predicts whether an order can be delivered express (same day). "
         "Decision aid only: it does not replace business rules.",
+    )
+    # Every /v1 endpoint is declared on this router, so a new one cannot forget the API key.
+    # /health and /health/ready stay open: probes and the deployment script carry no key.
+    v1 = APIRouter(
+        prefix="/v1",
+        dependencies=[Depends(require_api_key(api_keys))],
+        responses=UNAUTHORIZED,
     )
 
     def require_predictor() -> MLPredict:
@@ -98,7 +109,7 @@ def create_app(
             return ReadinessResponse(status="not_ready", model_version=None)
         return ReadinessResponse(status="ready", model_version=predictor.model.card.model_version)
 
-    @app.get("/v1/model", response_model=ModelInfoResponse, responses=UNAVAILABLE, tags=["model"])
+    @v1.get("/model", response_model=ModelInfoResponse, responses=UNAVAILABLE, tags=["model"])
     def model_info() -> ModelInfoResponse:
         current = require_predictor()
         card = current.model.card
@@ -116,8 +127,8 @@ def create_app(
             limitations=card.limitations,
         )
 
-    @app.post(
-        "/v1/predictions",
+    @v1.post(
+        "/predictions",
         response_model=PredictionResponse,
         responses=UNAVAILABLE,
         tags=["predictions"],
@@ -127,8 +138,8 @@ def create_app(
         data = order.model_dump()
         return to_response(current, current.predict_one(data), data, explain)
 
-    @app.post(
-        "/v1/predictions/batch",
+    @v1.post(
+        "/predictions/batch",
         response_model=BatchResponse,
         responses={
             413: {"model": ErrorResponse, "description": f"More than {MAX_BATCH_SIZE} orders."},
@@ -155,4 +166,5 @@ def create_app(
             ]
         )
 
+    app.include_router(v1)
     return app
