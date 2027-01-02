@@ -64,8 +64,9 @@ class ErpSimulator:
             sequence = max(sequence, self.postgres.next_sequence() + 1)
             self.logger.info("Prochaine séquence live : ERP-%08d.", sequence)
         simulation_date = self._first_live_date()
+        orders_today = 0
         while self.config.live_order_limit == 0 or sequence <= self.config.live_order_limit:
-            size = self._next_batch_size(sequence)
+            size = self._next_batch_size(sequence, orders_today)
             orders = self.generator.live_batch(sequence, size, simulation_date)
             postgres_count = self.postgres.write(orders)
             mongo_count = self.mongo.write(orders)
@@ -86,13 +87,20 @@ class ErpSimulator:
                 )
             self._resolve_outcomes(simulation_date)
             sequence += size
-            simulation_date += timedelta(days=1)
+            orders_today += size
+            if orders_today >= self.config.orders_per_day:
+                simulation_date += timedelta(days=1)
+                orders_today = 0
             time.sleep(self.config.interval_seconds)
         self.logger.info("Flux live terminé : limite LIVE_ORDER_LIMIT atteinte.")
 
-    def _next_batch_size(self, sequence: int) -> int:
-        remaining = self.config.live_order_limit - sequence + 1
-        return min(self.config.batch_size, remaining) if self.config.live_order_limit else self.config.batch_size
+    def _next_batch_size(self, sequence: int, orders_today: int) -> int:
+        size = self.config.batch_size
+        if self.config.live_order_limit:
+            size = min(size, self.config.live_order_limit - sequence + 1)
+        if self.config.orders_per_day:
+            size = min(size, self.config.orders_per_day - orders_today)
+        return size
 
     def _last_order_date(self) -> date | None:
         if isinstance(self.postgres, OutcomeSource):

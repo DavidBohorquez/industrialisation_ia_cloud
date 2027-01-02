@@ -164,3 +164,19 @@ def test_the_row_is_not_modified():
     erp_row_to_order(erp_row)
 
     assert erp_row == row(weekend=None)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"order_date": None},
+        {"distance_km": float("nan")},
+        {"weight_kg": float("inf")},
+        {"carrier_capacity": float("-inf")},
+        {"preparation_time_min": float("nan")},
+    ],
+)
+def test_a_row_that_could_not_be_sent_or_scored_is_rejected(changes):
+    # The relay would otherwise fail on the same page forever (ADR-0019).
+    with pytest.raises(ValueError, match=next(iter(changes))):
+        erp_row_to_order(row(**changes))

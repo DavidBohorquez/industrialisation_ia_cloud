@@ -5,6 +5,7 @@ import psycopg
 import pytest
 from psycopg import sql
 
+from livraison_express.abstractions.errors import TemporaryFailure
 from livraison_express.abstractions.order_repository import OrderReader, OrderWriter
 from livraison_express.infrastructure.postgres.postgres_order_reader import (
     PostgresOrderReader,
@@ -38,7 +39,34 @@ def test_reader_connects_on_first_read_not_when_built():
         reader.count()
 
 
+def test_an_unreachable_replica_is_a_temporary_failure_for_the_relay():
+    reader = PostgresOrderReader("postgresql://nobody@127.0.0.1:1/none")
+
+    with pytest.raises(TemporaryFailure):
+        reader.get_after("", limit=1)
+    with pytest.raises(TemporaryFailure):
+        reader.last_order_id()
+
+
 # ---------- against a PostgreSQL server ----------
+
+
+@pytest.mark.postgres
+def test_a_page_of_untranslatable_rows_still_moves_forward(erp_table):
+    # Otherwise the relay would read the same bad rows forever and never reach ERP-3.
+    erp_table.insert(
+        [erp_row("ERP-1", weather="hail"), erp_row("ERP-2"), erp_row("ERP-3")]
+    )
+    with psycopg.connect(erp_table.dsn) as admin:
+        admin.execute(
+            sql.SQL("UPDATE {} SET order_date = 'infinity' WHERE order_id = 'ERP-2'").format(
+                erp_table.identifier
+            )
+        )
+    page = erp_table.reader().get_after("", limit=2)
+
+    assert (page.orders, page.last_order_id) == ([], "ERP-2")
+    assert [o["order_id"] for o in erp_table.reader().get_after("ERP-2", 2).orders] == ["ERP-3"]
 
 
 @pytest.mark.postgres

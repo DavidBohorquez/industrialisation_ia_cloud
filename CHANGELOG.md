@@ -14,11 +14,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `API_IMAGE` and `TRAIN_IMAGE` choose other images than the released ones in `docker-compose.prod.yml`.
 - CI deploys blue/green, fails a deployment on purpose and rolls back, in the `docker image` job.
 - ADR-0015 (deployment platform), ADR-0016 (hosting), ADR-0017 (deployment strategy) and ADR-0018 (security).
+- Streaming of new ERP orders to a logistician's screen ([ADR-0019](docs/adr/0019-streaming-orders-to-the-logistician.md)): commands `relay` (ERP replica to RabbitMQ), `worker` (scores each order and stores it) and `dashboard` (web page updated live, where orders are marked as prepared). Settings `RABBITMQ_URL`, `DELIVERIES_DSN`, `RELAY_INTERVAL_SECONDS`, `RELAY_BATCH_SIZE`, `DASHBOARD_PASSWORD`.
+- RabbitMQ, a deliveries database and the three streaming services in `docker-compose.test.yml`, and in `docker-compose.streaming.prod.yml` for production.
+- `OrderFeed` interface, implemented by `PostgresOrderReader`: orders page by page after a given id.
+- `ORDERS_PER_DAY` in the ERP simulator: spreads a simulated day over several batches (default: one batch per day, as before).
+- `pika` dependency (RabbitMQ client), never imported by the API. Tests marked `rabbitmq`, run in the CI job `postgres tests`.
 
 ### Changed
 
 - **Production servers:** the `api` service of `docker-compose.prod.yml` is replaced by `proxy`, `api-blue` and `api-green`. To migrate: add `API_KEYS` to `.env.prod`, give the clients their key, remove the old container (`docker rm -f livraison-express-prod-api-1`, it holds the port), then `scripts/deploy.sh deploy <APP_VERSION> <MODEL_VERSION>`. The service is down between the last two steps, this once.
 - Settings validation errors name the setting and the rule but no longer print the value, which could be a secret.
+- ERP rows without a usable `order_date`, or with a NaN or infinite number, are skipped with a warning by every reader, training included.
 
 ## [2.0.0] - 2026-12-31
 

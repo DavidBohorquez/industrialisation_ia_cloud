@@ -1,0 +1,160 @@
+# Production: new ERP orders, scored and shown live to the logistician (ADR-0019).
+#
+#   company's read replica ──> relay ──> rabbitmq ──> worker ──> deliveries-db ──> dashboard :8002
+#
+# A file and a project of its own, next to docker-compose.prod.yml: the API can be deployed
+# without the streaming settings, and neither stack restarts the other. They share .env.prod
+# and the models volume, so train a model first (see docker-compose.prod.yml).
+#
+#   docker compose -f docker-compose.streaming.prod.yml --env-file .env.prod up -d --wait
+#
+# New application or model version: change APP_VERSION or MODEL_VERSION in .env.prod, same
+# command. No blue/green here: while the worker restarts, the orders wait in the queue.
+#
+# What is waiting, and what was set aside (orders.to-score.dead):
+#   docker compose -f docker-compose.streaming.prod.yml --env-file .env.prod exec rabbitmq \
+#     gosu rabbitmq rabbitmqctl list_queues name messages
+name: livraison-express-streaming-prod
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+# The relay, the worker and the dashboard are three commands of the API's image.
+x-streaming: &streaming
+  image: ${API_IMAGE:-ghcr.io/davidbohorquez/industrialisation_ia_cloud}:${APP_VERSION:?set APP_VERSION, the released version to run}
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  read_only: true
+  restart: unless-stopped
+  logging: *logging
+  # The image's healthcheck calls an HTTP port: the relay and the worker have none.
+  healthcheck:
+    disable: true
+  deploy:
+    resources:
+      limits:
+        cpus: "0.5"
+        memory: 512m
+
+x-settings: &settings
+  # The passwords are part of a URL: use `openssl rand -hex 24`, without special characters.
+  DELIVERIES_DSN: postgresql://deliveries:${DELIVERIES_PASSWORD:?set DELIVERIES_PASSWORD}@deliveries-db:5432/deliveries
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+
+services:
+  relay:
+    <<: *streaming
+    command: [relay]
+    environment:
+      <<: *settings
+      RABBITMQ_URL: &rabbitmq-url amqp://livraison:${RABBITMQ_PASSWORD:?set RABBITMQ_PASSWORD}@rabbitmq:5672/
+      ORDER_SOURCE: postgres
+      # The read replica, never the production primary (ADR-0009).
+      POSTGRES_DSN: ${POSTGRES_DSN:?set POSTGRES_DSN to the read replica, read-only role}
+    # default: the way out to the replica.
+    networks: [default, backend]
+    depends_on: &brokers
+      rabbitmq:
+        condition: service_healthy
+      deliveries-db:
+        condition: service_healthy
+
+  worker:
+    <<: *streaming
+    command: [worker]
+    environment:
+      <<: *settings
+      RABBITMQ_URL: *rabbitmq-url
+      MODEL_VERSION: ${MODEL_VERSION:?set MODEL_VERSION, the model version that scores the orders}
+      DECISION_THRESHOLD: ${DECISION_THRESHOLD:-0.5}
+    networks: [backend]
+    volumes:
+      - models:/app/artifacts:ro
+    depends_on: *brokers
+
+  dashboard:
+    <<: *streaming
+    # Port 8000 inside the container: the one the image's healthcheck asks.
+    command: [dashboard, --host, 0.0.0.0, --port, "8000"]
+    healthcheck:
+      disable: false
+    environment:
+      <<: *settings
+      DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD:?set DASHBOARD_PASSWORD, asked by the screen}
+    ports:
+      # Loopback only: the host's reverse proxy terminates TLS in front of it (ADR-0018).
+      - "127.0.0.1:${DASHBOARD_PORT:-8002}:8000"
+    networks: [default, backend]
+    depends_on:
+      deliveries-db:
+        condition: service_healthy
+
+  # cap_drop is not set on these two: their entrypoints start as root, then change user.
+  rabbitmq:
+    image: rabbitmq:4.4-management@sha256:bd8ae0ca680050c08d3497cbb1a95b486257d3c1266baf0f67cbbf42c3742f14
+    # Fixed: RabbitMQ stores its data under its host name.
+    hostname: rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: livraison
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?set RABBITMQ_PASSWORD}
+    security_opt: [no-new-privileges:true]
+    networks: [backend]
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      # As the rabbitmq user: run as root before the server is up, this command creates the
+      # Erlang cookie file as root, and the server then fails to start (eacces).
+      test: ["CMD", "gosu", "rabbitmq", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 30s
+      timeout: 10s
+      start_period: 60s
+      start_interval: 5s
+      retries: 3
+    restart: unless-stopped
+    logging: *logging
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1g
+
+  # Our own database: the application may write here, never in the ERP (ADR-0012).
+  deliveries-db:
+    image: postgres:17-alpine@sha256:526f86d93c6ea08fd3f1fe5605650cacc781b2c6013169a0ad8f42c7d3d84f32
+    environment:
+      POSTGRES_DB: deliveries
+      POSTGRES_USER: deliveries
+      POSTGRES_PASSWORD: ${DELIVERIES_PASSWORD:?set DELIVERIES_PASSWORD}
+    security_opt: [no-new-privileges:true]
+    networks: [backend]
+    volumes:
+      - deliveries_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U deliveries -d deliveries"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      start_interval: 2s
+      retries: 3
+    restart: unless-stopped
+    logging: *logging
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512m
+
+networks:
+  backend:
+    internal: true
+
+volumes:
+  rabbitmq_data:
+  deliveries_data:
+  # Written by the `train` service of docker-compose.prod.yml.
+  models:
+    external: true
+    name: ${MODELS_VOLUME:-livraison-express-prod_models}

@@ -23,6 +23,8 @@ dependencies = [
     # scoring jobs. Imported only by factory.build_order_reader, never by the API. [binary]
     # bundles libpq, so the images need no system package.
     "psycopg[binary]>=3.3,<4",
+    # RabbitMQ client of the streaming relay and worker (ADR-0019). Never imported by the API.
+    "pika>=1.3,<2",
     "pydantic>=2.14,<3",
     "pydantic-settings>=2.16,<3",
     # Minor bound: a model saved with one scikit-learn minor version may not load with another,
@@ -43,12 +45,17 @@ notebook = ["jupyter>=1.1,<2", "matplotlib>=3.11,<4", "seaborn>=0.13,<0.14"]
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+# The logistician's page, served by livraison_express.dashboard.
+"livraison_express.dashboard" = ["*.html"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests", "erp-simulator/tests"]
 addopts = ["--strict-markers"]
 markers = [
     "training: needs the train extra (mlflow); skipped by the serving CI job",
     "postgres: needs a PostgreSQL server (TEST_POSTGRES_DSN); skipped when it is not set",
+    "rabbitmq: needs a RabbitMQ broker (TEST_RABBITMQ_URL); skipped when it is not set",
 ]
 
 [tool.ruff]

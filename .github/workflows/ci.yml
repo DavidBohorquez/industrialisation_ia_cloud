@@ -113,7 +113,22 @@ jobs:
           --health-interval 2s
           --health-timeout 5s
           --health-retries 15
+      # The streaming queue (ADR-0019). This job keeps its name, "postgres tests": it is a
+      # required check of the repository's ruleset.
+      rabbitmq:
+        image: rabbitmq:4.4-management
+        env:
+          RABBITMQ_DEFAULT_USER: test
+          RABBITMQ_DEFAULT_PASS: test
+        ports:
+          - 5672:5672
+        options: >-
+          --health-cmd "gosu rabbitmq rabbitmq-diagnostics -q check_port_connectivity"
+          --health-interval 5s
+          --health-timeout 10s
+          --health-retries 20
     env:
+      TEST_RABBITMQ_URL: amqp://test:test@localhost:5672/
       # Admin connection for the test fixtures only: a throwaway server, not a real secret.
       TEST_POSTGRES_DSN: postgresql://postgres:test@localhost:5432/livraison_express
     steps:
@@ -136,10 +151,10 @@ jobs:
           pip install -r requirements-train.lock -r requirements-dev.lock
           pip install --no-deps -e .
 
-      # Only the tests marked `postgres`. With TEST_POSTGRES_DSN set they run, never skip;
-      # an unreachable server makes them fail.
-      - name: Test (pytest -m postgres)
-        run: pytest -m postgres -rs
+      # Only the tests marked `postgres` or `rabbitmq`. With TEST_POSTGRES_DSN and
+      # TEST_RABBITMQ_URL set they run, never skip; an unreachable server makes them fail.
+      - name: Test (pytest -m "postgres or rabbitmq")
+        run: pytest -m "postgres or rabbitmq" -rs
 
   # The lock files are generated from pyproject.toml: fail if someone changed a dependency
   # without running scripts/update-locks.sh.

@@ -13,6 +13,9 @@ ENV_KEYS = [
     "DECISION_THRESHOLD",
     "RANDOM_STATE",
     "LOG_LEVEL",
+    "RABBITMQ_URL",
+    "DELIVERIES_DSN",
+    "DASHBOARD_PASSWORD",
     "MLFLOW_TRACKING_URI",
     "MLFLOW_ARTIFACT_LOCATION",
     "API_KEYS",
@@ -141,6 +144,22 @@ def test_dsn_alone_does_not_change_the_source(monkeypatch):
     monkeypatch.setenv("POSTGRES_DSN", "postgresql://reader:secret@db:5432/orders")
 
     assert Settings(_env_file=None).order_source == "memory"
+
+
+def test_streaming_secrets_are_never_shown(monkeypatch):
+    monkeypatch.setenv("RABBITMQ_URL", "amqp://user:s3cr3t@rabbitmq:5672/")
+    monkeypatch.setenv("DELIVERIES_DSN", "postgresql://user:s3cr3t@db:5432/deliveries")
+    monkeypatch.setenv("DASHBOARD_PASSWORD", "s3cr3t")
+
+    assert "s3cr3t" not in repr(Settings(_env_file=None))
+
+
+def test_dashboard_password_with_accents_fails_at_startup(monkeypatch):
+    monkeypatch.setenv("DASHBOARD_PASSWORD", "s\u00e9same")
+
+    with pytest.raises(ValidationError, match="ASCII") as error:
+        Settings(_env_file=None)
+    assert "s\u00e9same" not in str(error.value)
 
 
 @pytest.mark.parametrize(

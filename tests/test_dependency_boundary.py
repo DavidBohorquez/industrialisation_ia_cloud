@@ -14,6 +14,7 @@ SERVING_MODULES = ["livraison_express.api.main", "livraison_express.cli"]
         ("mlflow", "an image without the train extra would fail to start"),
         # Installed everywhere, but only jobs reading the ERP need it (factory imports it late).
         ("psycopg", "the API would load a database driver it never uses"),
+        ("pika", "the API would load a message broker client it never uses"),
     ],
 )
 def test_serving_code_does_not_import(package, why):

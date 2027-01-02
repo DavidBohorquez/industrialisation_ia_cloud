@@ -1,9 +1,13 @@
 from typing import assert_never
 
+from pydantic import SecretStr
+
+from livraison_express.abstractions.delivery_store import DeliveryStore, RelayPosition
 from livraison_express.abstractions.experiment_tracker import ExperimentTracker
 from livraison_express.abstractions.explanation_generator import ExplanationGenerator
 from livraison_express.abstractions.model_repository import ModelRepository
-from livraison_express.abstractions.order_repository import OrderReader
+from livraison_express.abstractions.order_queue import OrderConsumer, OrderPublisher
+from livraison_express.abstractions.order_repository import OrderFeed, OrderReader
 from livraison_express.config import Settings
 from livraison_express.core.explanation import TemplateExplanationGenerator
 from livraison_express.core.learning.ml_predict import MLPredict
@@ -27,7 +31,7 @@ def build_order_reader(settings: Settings) -> OrderReader:
             )
 
             # Settings guarantee the DSN is set when the source is postgres.
-            return PostgresOrderReader(settings.postgres_dsn.get_secret_value())
+            return PostgresOrderReader(_postgres_dsn(settings.postgres_dsn, "POSTGRES_DSN"))
         case _:
             assert_never(settings.order_source)
 
@@ -60,3 +64,91 @@ def build_experiment_tracker(settings: Settings) -> ExperimentTracker:
         tracking_uri=settings.mlflow_tracking_uri,
         artifact_location=settings.mlflow_artifact_location,
     )
+
+
+# ---------- streaming (ADR-0019) ----------
+# Drivers are imported inside the functions: the API imports this module but uses neither
+# psycopg nor pika.
+
+
+def build_order_feed(settings: Settings) -> OrderFeed:
+    # The generated orders never change: a relay reading them would wait forever.
+    if settings.order_source != "postgres":
+        raise ValueError("Le relais lit l'ERP : ORDER_SOURCE=postgres est obligatoire.")
+
+    from livraison_express.infrastructure.postgres.postgres_order_reader import (
+        PostgresOrderReader,
+    )
+
+    return PostgresOrderReader(_postgres_dsn(settings.postgres_dsn, "POSTGRES_DSN"))
+
+
+def build_order_publisher(settings: Settings) -> OrderPublisher:
+    from livraison_express.infrastructure.rabbitmq.rabbitmq_order_queue import (
+        RabbitMqOrderPublisher,
+    )
+
+    return RabbitMqOrderPublisher(_rabbitmq_url(settings))
+
+
+def build_order_consumer(settings: Settings) -> OrderConsumer:
+    from livraison_express.infrastructure.rabbitmq.rabbitmq_order_queue import (
+        RabbitMqOrderConsumer,
+    )
+
+    return RabbitMqOrderConsumer(_rabbitmq_url(settings))
+
+
+def build_delivery_store(settings: Settings) -> DeliveryStore:
+    from livraison_express.infrastructure.postgres.postgres_delivery_store import (
+        PostgresDeliveryStore,
+    )
+
+    return PostgresDeliveryStore(_postgres_dsn(settings.deliveries_dsn, "DELIVERIES_DSN"))
+
+
+def build_relay_position(settings: Settings) -> RelayPosition:
+    from livraison_express.infrastructure.postgres.postgres_delivery_store import (
+        PostgresRelayPosition,
+    )
+
+    return PostgresRelayPosition(_postgres_dsn(settings.deliveries_dsn, "DELIVERIES_DSN"))
+
+
+def create_deliveries_schema(settings: Settings) -> None:
+    from livraison_express.infrastructure.postgres.postgres_delivery_store import create_schema
+
+    create_schema(_postgres_dsn(settings.deliveries_dsn, "DELIVERIES_DSN"))
+
+
+# Drivers quote parts of a malformed URL, password included, in their errors. Checked here first,
+# with a message that only names the setting ("from None": no original error in a traceback).
+
+
+def _postgres_dsn(value: SecretStr | None, name: str) -> str:
+    import psycopg
+    from psycopg.conninfo import conninfo_to_dict
+
+    dsn = _required(value, name)
+    try:
+        conninfo_to_dict(dsn)
+    except psycopg.Error:
+        raise ValueError(f"{name} n'est pas une adresse PostgreSQL valide.") from None
+    return dsn
+
+
+def _rabbitmq_url(settings: Settings) -> str:
+    import pika
+
+    url = _required(settings.rabbitmq_url, "RABBITMQ_URL")
+    try:
+        pika.URLParameters(url)
+    except Exception:
+        raise ValueError("RABBITMQ_URL n'est pas une adresse AMQP valide.") from None
+    return url
+
+
+def _required(value: SecretStr | None, name: str) -> str:
+    if value is None:
+        raise ValueError(f"{name} doit être défini pour cette commande (ADR-0019).")
+    return value.get_secret_value()
