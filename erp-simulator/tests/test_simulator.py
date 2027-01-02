@@ -151,3 +151,15 @@ def test_the_label_delay_is_configurable():
     run(postgres, mongo, live_orders=30, label_delay_days=0)
 
     assert all(row["express_eligible"] is not None for row in live_rows(postgres))
+
+
+def test_a_simulated_day_can_be_spread_over_several_batches():
+    postgres, mongo = FakePostgres(), FakeMongo()
+
+    run(postgres, mongo, live_orders=60, orders_per_day=25)  # batches of 10, 10, 5, 10, 10, 5, 10
+
+    per_day = [
+        sum(row["order_date"] == TODAY + timedelta(days=n) for row in live_rows(postgres))
+        for n in range(4)
+    ]
+    assert per_day == [25, 25, 10, 0]
