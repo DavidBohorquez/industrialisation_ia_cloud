@@ -220,6 +220,10 @@ pandas==3.1.0 \
     --hash=sha256:eee72bba8a72f0bf9522132e5c87cd10fce9d77440b50f65326b093ec9fb8d43 \
     --hash=sha256:f1a93c24175129bfc9922ef748ddae1d8137c743ed835e2615be329f606fed4d
     # via livraison-express
+pika==1.5.2 \
+    --hash=sha256:5957406437e5d8d25ff4d214b155bbb2d619e8ba203becbd3f1a842226f4d6d0 \
+    --hash=sha256:cd4741ed98af317cb56f10907ddfe9f2e21c6ce9fdf8724b12f72920f3bf4ffc
+    # via livraison-express
 psycopg==3.3.9 \
     --hash=sha256:87c1d85c3e0e88e811d3c0b3808f947bd967c6faf34af6cd86fd021f77793d6c \
     --hash=sha256:d2d7d04a1ce6dab4f5b27316bea3b52585cafa2f2d631e5b09dd69823f5c26f6
