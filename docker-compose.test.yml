@@ -11,7 +11,12 @@
 #   docker compose -f docker-compose.test.yml up -d erp-simulator       fills the databases, then streams
 #   docker compose -f docker-compose.test.yml run --rm train            trains on the labelled ERP orders
 #   docker compose -f docker-compose.test.yml up -d --wait api          http://127.0.0.1:8001/docs
+#   docker compose -f docker-compose.test.yml up -d --wait relay worker dashboard
+#                                                  logistician's screen: http://127.0.0.1:8002
 #   docker compose -f docker-compose.test.yml --profile train down -v   delete everything
+#
+# For the screen, start the simulator with days that last a few minutes, otherwise a simulated
+# day is one batch of 5 orders: BATCH_SIZE=2 ORDERS_PER_DAY=60 docker compose ... up -d erp-simulator
 #
 # Simulator settings (POSTGRES_HISTORY_ORDERS, LIVE_ORDER_LIMIT, LABEL_DELAY_DAYS, ...) and
 # MODEL_VERSION come from the environment. The production file is docker-compose.prod.yml.
@@ -25,6 +30,24 @@ include:
 x-hardening: &hardening
   cap_drop: [ALL]
   security_opt: [no-new-privileges:true]
+
+# The relay, the worker and the dashboard are three commands of the API's image.
+x-streaming: &streaming
+  build:
+    context: .
+    target: serve
+  image: livraison-express:local
+  environment: &streaming-env
+    RABBITMQ_URL: amqp://livraison:livraison@rabbitmq:5672/
+    DELIVERIES_DSN: &deliveries-dsn postgresql://deliveries:deliveries@deliveries-db:5432/deliveries
+    MODEL_VERSION: ${MODEL_VERSION:-2.0.0}
+    DECISION_THRESHOLD: ${DECISION_THRESHOLD:-0.5}
+    LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  read_only: true
+  restart: unless-stopped
+  # The image's healthcheck calls the API: meaningless for the relay and the worker.
+  healthcheck:
+    disable: true
 
 services:
   train:
@@ -67,7 +90,93 @@ services:
       - models:/app/artifacts:ro
     read_only: true
 
+  # ---------- streaming (ADR-0019) ----------
+  #
+  #   replica ──> relay ──> rabbitmq ──> worker ──> deliveries-db ──> dashboard
+
+  rabbitmq:
+    # Same version as the course (slides #6).
+    image: rabbitmq:4.4-management
+    # Fixed: RabbitMQ stores its data under its host name.
+    hostname: rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: livraison
+      RABBITMQ_DEFAULT_PASS: livraison
+    ports:
+      # Management UI only: the queues, their length, the dead letters.
+      - "127.0.0.1:${TEST_RABBITMQ_UI_PORT:-15672}:15672"
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      # As the rabbitmq user: run as root before the server is up, this command creates the
+      # Erlang cookie file as root, and the server then fails to start (eacces).
+      test: ["CMD", "gosu", "rabbitmq", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 5s
+      timeout: 10s
+      retries: 20
+
+  # Our own database: the application may write here, never in the ERP (ADR-0012).
+  deliveries-db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: deliveries
+      POSTGRES_USER: deliveries
+      POSTGRES_PASSWORD: deliveries
+    volumes:
+      - deliveries_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U deliveries -d deliveries"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  relay:
+    <<: [*hardening, *streaming]
+    command: [relay]
+    environment:
+      <<: *streaming-env
+      ORDER_SOURCE: postgres
+      POSTGRES_DSN: postgresql://ml_reader:${ML_READER_PASSWORD:-ml_reader}@erp-postgres:5432/livraison_express
+    # The only streaming service that reaches the ERP's replica.
+    networks: [default, livraison-net]
+    depends_on:
+      postgres-replica:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      deliveries-db:
+        condition: service_healthy
+
+  worker:
+    <<: [*hardening, *streaming]
+    command: [worker]
+    volumes:
+      - models:/app/artifacts:ro
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      deliveries-db:
+        condition: service_healthy
+
+  dashboard:
+    <<: [*hardening, *streaming]
+    # Port 8000 inside the container: the one the image's healthcheck asks.
+    command: [dashboard, --host, 0.0.0.0, --port, "8000"]
+    healthcheck:
+      disable: false
+    environment:
+      DELIVERIES_DSN: *deliveries-dsn
+      DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD:-}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    ports:
+      - "127.0.0.1:${TEST_DASHBOARD_PORT:-8002}:8000"
+    depends_on:
+      deliveries-db:
+        condition: service_healthy
+
 volumes:
+  rabbitmq_data:
+  deliveries_data:
   # Explicit names: the Airflow DAG mounts the same volumes to retrain (ADR-0014).
   models:
     name: livraison-express-test_models
