@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- API key authentication on `/v1/*` (header `X-API-Key`), enabled by `API_KEYS` (comma-separated, several keys for rotation). A missing or wrong key gets `401`; `/health` and `/health/ready` need none. Not breaking: without `API_KEYS` the API stays open and logs a warning. `docker-compose.prod.yml` requires it. The HTTP contract is now 2.1.0.
+- Blue/green deployment in production: `api-blue` and `api-green` behind an nginx `proxy`, switched without interruption by `scripts/deploy.sh` (`deploy`, `rollback`, `status`).
+- nginx limits: 10 requests per second per client address (`429` beyond a burst of 20), 1 MB bodies, timeouts on slow clients.
+- `API_IMAGE` and `TRAIN_IMAGE` choose other images than the released ones in `docker-compose.prod.yml`.
+- CI deploys blue/green, fails a deployment on purpose and rolls back, in the `docker image` job.
+- ADR-0015 (deployment platform), ADR-0016 (hosting), ADR-0017 (deployment strategy) and ADR-0018 (security).
+
+### Changed
+
+- **Production servers:** the `api` service of `docker-compose.prod.yml` is replaced by `proxy`, `api-blue` and `api-green`. To migrate: add `API_KEYS` to `.env.prod`, give the clients their key, remove the old container (`docker rm -f livraison-express-prod-api-1`, it holds the port), then `scripts/deploy.sh deploy <APP_VERSION> <MODEL_VERSION>`. The service is down between the last two steps, this once.
+- Settings validation errors name the setting and the rule but no longer print the value, which could be a secret.
+
 ## [2.0.0] - 2026-12-31
 
 ### Added
