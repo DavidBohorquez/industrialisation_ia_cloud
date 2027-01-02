@@ -53,6 +53,8 @@ This is the hot path of a Lambda architecture. The cold path exists: Airflow ret
 9. **"Today" is the latest day received,** because the simulator has its own clock. The screen also says how many orders of earlier days remain. In the simulator, a batch was a whole day; `ORDERS_PER_DAY` spreads a day over several batches.
 10. **Access:** the screen asks for `DASHBOARD_PASSWORD` (HTTP Basic, so TLS is needed beyond the local machine). Clicks need a header that a page from another site cannot send (CSRF), and order data is inserted as text, never as HTML.
 
+11. **Production: a compose file of its own** (`docker-compose.streaming.prod.yml`). Compose requires every `${VAR:?}` of a file, even for services that are not started: in `docker-compose.prod.yml`, the streaming passwords would have blocked API deployments (ADR-0017). No blue/green for these services: orders wait in the queue while the worker is replaced. RabbitMQ and the database are on an internal network, without a published port.
+
 ## Consequences
 
 - The position relies on ids that grow over time and are written by a single process. This holds for the ERP simulator (`ERP-%08d`). With several concurrent writers, a smaller id could be committed after a larger one and be missed; change data capture would then be the right tool.

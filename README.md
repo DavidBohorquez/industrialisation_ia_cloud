@@ -98,12 +98,16 @@ curl -X POST http://127.0.0.1:8000/v1/predictions \
 
 The explanation text is generated from the model's exact contributions by a template today (`"source": "template"`). An LLM generator can replace it later without changing this contract (see ADR-0003).
 
+**Authentication:** when `API_KEYS` is set (always in production), every `/v1/*` request needs one of its keys: `curl -H "X-API-Key: <key>" ...`, or the **Authorize** button of Swagger UI. `/health` and `/health/ready` need none. Without `API_KEYS`, as on a developer's machine, the API is open and says so in its logs ([ADR-0018](docs/adr/0018-security.md)).
+
 Errors:
 
 | Code | When | Body |
 |---|---|---|
+| `401` | `API_KEYS` is set and the request has no valid key | `Missing or invalid API key (header X-API-Key).` |
 | `422` | Missing field, value out of range, unknown category or field, `weekend` inconsistent with `day_of_week` | Every problem at once, with field, received value and rule |
 | `413` | Batch over 1000 orders | `Batch limited to 1000 orders (received N).` |
+| `429` | Production only, from nginx: over 10 requests per second per client, after a burst of 20 | `Too many requests. Retry later.` |
 | `503` | No model loaded | `Prediction service temporarily unavailable: no model is loaded.` |
 | `500` | Unexpected error | Generic message + `reference`; details only in server logs |
 
@@ -157,11 +161,11 @@ docker build --target test .       # run lint and tests inside the image
 |---|---|---|---|
 | `docker-compose.yml` | generated in memory (`ORDER_SOURCE=memory`) | built locally | develop, CI |
 | `docker-compose.test.yml` | the ERP simulator's PostgreSQL **read replica** (`ml_reader`) | built locally | test the whole chain with fake ERP data |
-| `docker-compose.prod.yml` | the company's read replica, `POSTGRES_DSN` from `.env.prod` | released on ghcr.io | production |
+| `docker-compose.prod.yml` | the company's read replica, `POSTGRES_DSN` from `.env.prod` | released on ghcr.io | production, through `scripts/deploy.sh` |
 
 ```
  test:   ERP simulator ──> PostgreSQL primary ──streaming──> replica (erp-postgres) ──ml_reader──> train ──> models ──> api :8001
- prod:   company ERP ───> PostgreSQL primary ──────────────> replica ─────────── POSTGRES_DSN ──> train ──> models ──> api :8000
+ prod:   company ERP ───> PostgreSQL primary ──────────────> replica ─────────── POSTGRES_DSN ──> train ──> models ──> api-blue | api-green ──> nginx :8000
 ```
 
 Test environment, step by step:
@@ -175,7 +179,28 @@ docker compose -f docker-compose.test.yml up -d --wait api            # http://1
 docker compose -f docker-compose.test.yml --profile train down -v     # delete everything
 ```
 
-Production: `cp .env.prod.example .env.prod`, fill it in, then `docker compose -f docker-compose.prod.yml --env-file .env.prod run --rm train` and `... up -d --wait api`. Nothing is built and no database runs there; missing settings stop Compose with a message.
+### Production
+
+Blue/green on one Linux server ([ADR-0017](docs/adr/0017-deployment-strategy.md)): the new version starts beside the live one, is checked, then nginx sends it the traffic. Nothing is built and no database runs there; missing settings stop Compose with a message.
+
+```
+ client ──HTTPS──> TLS proxy of the host ──> 127.0.0.1:8000 nginx ──┬──> api-blue    live
+                   (yours, not provided)     429 above 10 req/s     └ ─> api-green   idle, stopped
+```
+
+```bash
+cp .env.prod.example .env.prod && chmod 600 .env.prod                                    # fill it in
+docker compose -f docker-compose.prod.yml --env-file .env.prod run --rm train            # a first model
+scripts/deploy.sh deploy 2.1.0 2.0.0      # APP_VERSION MODEL_VERSION: start, check, switch, stop the old
+scripts/deploy.sh rollback                # back to the previous pair of versions
+scripts/deploy.sh status                  # live colour, versions, containers
+```
+
+- **If the new version fails a check**, the script stops it and exits with an error; the live one keeps serving.
+- **New model only:** `... run --rm -e MODEL_VERSION=2.0.1 train`, then `scripts/deploy.sh deploy 2.1.0 2.0.1`. The checks prove that the model is loaded, **not that it is good**: read its model card first, and roll back if its answers are wrong.
+- **Rotate an API key:** set `API_KEYS=<old>,<new>` and deploy the same versions again; move the clients; remove `<old>` and deploy again.
+- **After `docker compose down` or on a new server**, run `deploy`. Do not use a plain `up` for the API: only the script knows which versions each colour runs (`deploy/state/`).
+- **TLS:** the published port speaks plain HTTP on loopback. The host's reverse proxy terminates HTTPS and must append the client's address to `X-Forwarded-For`.
 
 ### Published images
 
@@ -230,7 +255,7 @@ Training is an execution process, not a build step ([ADR-0014](docs/adr/0014-air
 5. **UI:** http://127.0.0.1:8080, login `airflow` / `airflow` (`_AIRFLOW_WWW_USER_*` in `.env`). New DAGs start paused: switch `retrain_express_model` on in the UI, or run `docker compose exec airflow-worker airflow dags unpause retrain_express_model`.
 6. **Run now** instead of waiting for the schedule: the UI's Trigger button, or `docker compose exec airflow-worker airflow dags trigger retrain_express_model --conf '{"min_new_labelled_orders": 1}'`. Below the threshold, `train_model` and `record_labelled_count` are skipped and the run still succeeds. Each task's log is in the UI (run, task, Logs), the training's included.
 7. **Trained versions:** `docker run --rm -v livraison-express-test_models:/app/artifacts --entrypoint ls livraison-express-train:local /app/artifacts`.
-8. **Promote** a version (manual, never done by the DAG): read its model card, then set the API's `MODEL_VERSION` to it (e.g. `2.0.0+20261120T173815`) and restart the API.
+8. **Promote** a version (manual, never done by the DAG): read its model card, then set the API's `MODEL_VERSION` to it (e.g. `2.0.0+20261120T173815`) and restart the API. In production, `scripts/deploy.sh deploy <APP_VERSION> <MODEL_VERSION>` does it without interruption; the version must be in that server's `models` volume.
 9. **Stop:** `docker compose down`. Adding `-v` also deletes Airflow's database (run history and the label count), so the next run trains.
 
 Settings, in `orchestration/airflow/.env` (the first three can also be changed for one run in the Trigger form):
@@ -271,6 +296,8 @@ docker compose -f docker-compose.test.yml up -d --wait relay worker dashboard
 - **Queues:** http://127.0.0.1:15672 (`livraison` / `livraison`). `orders.to-score` holds the orders waiting, `orders.to-score.dead` those that could not be scored.
 - **See the decoupling:** `docker compose -f docker-compose.test.yml stop worker`, watch the orders pile up in the queue, then `start worker`: they are all scored, none is lost.
 
+**Production:** fill in the last section of `.env.prod` (three passwords), then `docker compose -f docker-compose.streaming.prod.yml --env-file .env.prod up -d --wait`. It reads the company's replica and uses the models trained with `docker-compose.prod.yml`; the screen is on `127.0.0.1:8002`, behind the host's TLS proxy.
+
 The tests marked `rabbitmq` need a throwaway broker; they are skipped when `TEST_RABBITMQ_URL` is not set:
 
 ```bash
@@ -293,6 +320,7 @@ Each dependency has its own setting, not one environment name for all of them ([
 | `MODEL_VERSION` | `2.0.0` | Version to train (must be new) or to load |
 | `DECISION_THRESHOLD` | `0.5` | Probability from which an order is eligible (0 to 1) |
 | `RANDOM_STATE` | `42` | Seed for data generation, split and model |
+| `API_KEYS` | none | Keys the API accepts on `/v1/*`, comma-separated, at least 32 characters each (`openssl rand -hex 32`). Secrets. None: no authentication, with a warning at startup |
 | `LOG_LEVEL` | `INFO` | Minimum level of log messages shown: `DEBUG`, `INFO`, `WARNING`, `ERROR` |
 | `RABBITMQ_URL` | none | Required by `relay` and `worker`: `amqp://<user>:<password>@<host>:5672/`. A secret |
 | `DELIVERIES_DSN` | none | Required by `relay`, `worker` and `dashboard`: the application's own PostgreSQL database, not the ERP's. A secret |
@@ -322,6 +350,9 @@ docker rm -f pgtest
 ├── uv.lock                           # exact versions of every dependency (generated)
 ├── requirements*.lock                # one install profile per file (generated from uv.lock)
 ├── scripts/update-locks.sh           # regenerates uv.lock and the requirements*.lock files
+├── scripts/deploy.sh                 # production: blue/green deployment, rollback, status
+├── deploy/nginx/api.conf             # production reverse proxy: live colour, rate limit, timeouts
+├── deploy/state/                     # live colour and versions on this host (written by deploy.sh, git-ignored)
 ├── .github/workflows/ci.yml          # CI: lint, tests per install profile, lock files check, images
 ├── .github/workflows/release.yml     # on a version tag: publish the images, create the release
 ├── .github/ISSUE_TEMPLATE/           # bug report and feature request forms (+ pull_request_template.md)
@@ -334,7 +365,8 @@ docker rm -f pgtest
 ├── .dockerignore                     # allow-list of the files the images may contain
 ├── docker-compose.yml                # train job + API sharing a model volume
 ├── docker-compose.test.yml           # test environment: ERP simulator + replica + train + API
-├── docker-compose.prod.yml           # production: released images, read replica via POSTGRES_DSN
+├── docker-compose.prod.yml           # production: released images, nginx + blue/green API, train
+├── docker-compose.streaming.prod.yml # production: relay, worker, dashboard, RabbitMQ, deliveries database
 ├── erp-simulator/                    # course ERP simulator (TP4): fills PostgreSQL and MongoDB
 ├── orchestration/airflow/            # Airflow: official compose file (changes in its header), .env.example
 │   └── dags/retrain_express_model.py # retraining DAG: count labels -> threshold -> training image
@@ -346,6 +378,7 @@ docker rm -f pgtest
 │   ├── factory.py                    # picks the implementation for each abstraction (from settings)
 │   ├── api/
 │   │   ├── app.py                    # FastAPI endpoints and error handling
+│   │   ├── security.py               # API key check (X-API-Key)
 │   │   ├── schemas.py                # Pydantic models = OpenAPI contract
 │   │   ├── main.py                   # app instance for uvicorn
 │   │   └── export_openapi.py         # writes docs/openapi.json
@@ -421,6 +454,10 @@ Decisions are recorded in `docs/adr/`:
 - [ADR-0012](docs/adr/0012-read-only-order-reader.md): `OrderReader` and `OrderWriter` split; `PostgresOrderReader` reads the ERP and cannot write (no `save`, read-only connection and role)
 - [ADR-0013](docs/adr/0013-per-dependency-settings.md): one setting per dependency (`ORDER_SOURCE`, `POSTGRES_DSN`) instead of the `APP_ENV` profile
 - [ADR-0014](docs/adr/0014-airflow-retraining.md): Airflow (official CeleryExecutor compose) retrains the model when enough new labelled orders arrived, by running the training image; promotion stays manual
+- [ADR-0015](docs/adr/0015-deployment-platform.md): Docker Compose on one Linux server, and when to move to Kubernetes or a managed platform
+- [ADR-0016](docs/adr/0016-hosting.md): hosted on the company's premises, next to the data; what would trigger a move to the cloud
+- [ADR-0017](docs/adr/0017-deployment-strategy.md): blue/green deployment; rolling back the code and rolling back the model are different problems
+- [ADR-0018](docs/adr/0018-security.md): API key, rate limit and TLS; every threat with its measure, and what is not covered
 - [ADR-0019](docs/adr/0019-streaming-orders-to-the-logistician.md): new orders streamed through RabbitMQ, scored, and shown live to the logistician; no distributed computing
 
 ## Status
@@ -440,6 +477,7 @@ Decisions are recorded in `docs/adr/`:
 - [x] Release pipeline (images published on each version tag)
 - [x] ERP data source (PostgreSQL read replica) and test / production compose files
 - [x] Retraining orchestrated by Airflow
+- [x] Blue/green deployment with rollback, API key and rate limiting
 - [x] Streaming: live screen of the deliveries to prepare (RabbitMQ)
 
 ## Limitations

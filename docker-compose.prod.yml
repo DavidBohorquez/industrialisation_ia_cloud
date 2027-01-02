@@ -1,15 +1,22 @@
-# Production environment: the application only (TP4 deliverable 5).
+# Production environment: the application only (TP4 deliverable 5), deployed blue/green (ADR-0017).
 #
 # No simulator and no database here: the orders come from the company's PostgreSQL read
 # replica (ADR-0009), through the read-only role its administrator provides. The images are
 # the ones the release workflow publishes on ghcr.io (ADR-0006, ADR-0008): nothing is built.
 #
+#   client ──HTTPS──> the host's TLS proxy ──> 127.0.0.1:8000 proxy (nginx) ──> api-blue   live
+#                                                                          └ ─ > api-green  idle
+#
 #   cp .env.prod.example .env.prod             fill it in, never commit it
 #   docker compose -f docker-compose.prod.yml --env-file .env.prod run --rm train
-#   docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --wait api
+#   scripts/deploy.sh deploy <APP_VERSION> <MODEL_VERSION>     start the idle colour, check, switch
+#   scripts/deploy.sh rollback                                 back to the previous versions
+#   scripts/deploy.sh status
 #
 # A new model version is trained with `run --rm -e MODEL_VERSION=<new> train`; serving it is a
-# separate, deliberate step: change MODEL_VERSION in .env.prod and `up -d api` again.
+# separate, deliberate step: `deploy.sh deploy` with that version.
+# Do not start the API with a plain `up`: only deploy.sh knows what each colour runs
+# (deploy/state/versions.env). Without that file, `up` stops on an image tag that does not exist.
 # Scheduled retraining is the orchestrator's job (orchestration/airflow, ADR-0014).
 name: livraison-express-prod
 
@@ -22,30 +29,76 @@ x-hardening: &hardening
       max-size: "10m"
       max-file: "5"
 
+x-api: &api
+  <<: *hardening
+  # No published port and no way out: only the proxy reaches the API, and the API reaches
+  # neither the internet nor the company's network.
+  networks: [backend]
+  volumes:
+    - models:/app/artifacts:ro
+  read_only: true
+  restart: unless-stopped
+  deploy:
+    resources:
+      limits:
+        cpus: "1.0"
+        memory: 1g
+
+x-api-environment: &api-environment
+  API_KEYS: ${API_KEYS:?set API_KEYS, the keys the API accepts (openssl rand -hex 32)}
+  DECISION_THRESHOLD: ${DECISION_THRESHOLD:-0.5}
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+
 services:
-  api:
-    <<: *hardening
-    image: ghcr.io/davidbohorquez/industrialisation_ia_cloud:${APP_VERSION:?set APP_VERSION, the released version to run}
-    ports:
-      # Loopback only: the company's reverse proxy terminates TLS in front of it.
-      - "127.0.0.1:${API_PORT:-8000}:8000"
+  # The two colours are the same service with their own versions, written by scripts/deploy.sh.
+  api-blue:
+    <<: *api
+    image: ${API_IMAGE:-ghcr.io/davidbohorquez/industrialisation_ia_cloud}:${BLUE_APP_VERSION:-use-scripts-deploy.sh}
     environment:
-      MODEL_VERSION: ${MODEL_VERSION:?set MODEL_VERSION, the model version to serve}
-      DECISION_THRESHOLD: ${DECISION_THRESHOLD:-0.5}
-      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      <<: *api-environment
+      MODEL_VERSION: ${BLUE_MODEL_VERSION:-use-scripts-deploy.sh}
+
+  api-green:
+    <<: *api
+    image: ${API_IMAGE:-ghcr.io/davidbohorquez/industrialisation_ia_cloud}:${GREEN_APP_VERSION:-use-scripts-deploy.sh}
+    environment:
+      <<: *api-environment
+      MODEL_VERSION: ${GREEN_MODEL_VERSION:-use-scripts-deploy.sh}
+
+  proxy:
+    <<: *hardening
+    # Runs as uid 101. Pinned by digest like the application's base image (ADR-0008).
+    image: nginxinc/nginx-unprivileged:1.30.6-alpine-slim@sha256:5d8bb9437d74a600ec5dbf90c035451c724dc33eac8d3a71078f6f8612c345f6
+    ports:
+      # Loopback only: the host's reverse proxy terminates TLS in front of it. Publishing it
+      # wider would expose plain HTTP and let clients forge X-Forwarded-For (see api.conf).
+      - "127.0.0.1:${API_PORT:-8000}:8080"
+    networks: [default, backend]
     volumes:
-      - models:/app/artifacts:ro
+      # Folders, not files: a file replaced on the host would stay the old one in the container.
+      - ./deploy/nginx:/etc/nginx/conf.d:ro
+      - ./deploy/state:/etc/nginx/state:ro
     read_only: true
+    tmpfs:
+      # pid file and buffered request bodies
+      - /tmp:size=64m
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/"]
+      interval: 30s
+      timeout: 3s
+      start_period: 10s
+      start_interval: 1s
+      retries: 3
     restart: unless-stopped
     deploy:
       resources:
         limits:
-          cpus: "1.0"
-          memory: 1g
+          cpus: "0.5"
+          memory: 128m
 
   train:
     <<: *hardening
-    image: ghcr.io/davidbohorquez/industrialisation_ia_cloud-train:${APP_VERSION:?set APP_VERSION, the released version to run}
+    image: ${TRAIN_IMAGE:-ghcr.io/davidbohorquez/industrialisation_ia_cloud-train}:${APP_VERSION:?set APP_VERSION, the released version to run}
     # Not started by `up`: a one-off job, `run --rm train`.
     profiles: [train]
     environment:
@@ -63,6 +116,10 @@ services:
         limits:
           cpus: "2.0"
           memory: 2g
+
+networks:
+  backend:
+    internal: true
 
 volumes:
   models:

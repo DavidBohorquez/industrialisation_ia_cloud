@@ -21,7 +21,12 @@ def build_app() -> FastAPI:
         logger.warning("Starting without a model, predictions will return 503: %s", error)
         predictor = None
 
-    return create_app(predictor, build_explanation_generator())
+    if settings.api_keys:
+        logger.info("API key required on /v1/* (%d accepted)", len(settings.api_keys))
+    else:
+        logger.warning("API_KEYS is not set: /v1/* is open to anyone who can reach this port")
+
+    return create_app(predictor, build_explanation_generator(), settings.api_keys)
 
 
 app = build_app()
