@@ -203,3 +203,42 @@ jobs:
       - name: Stop and delete the containers and volumes
         if: always()
         run: docker compose --profile train down --volumes
+
+      # The production file and scripts/deploy.sh (ADR-0017), with the images built above instead
+      # of the released ones, and generated orders instead of the ERP.
+      - name: Blue/green deployment, failed deployment and rollback
+        env:
+          API_IMAGE: livraison-express
+          TRAIN_IMAGE: livraison-express-train
+        run: |
+          key=$(openssl rand -hex 32)
+          cat > .env.prod <<EOF
+          APP_VERSION=local
+          MODEL_VERSION=ci-1
+          POSTGRES_DSN=postgresql://unused
+          API_KEYS=$key
+          EOF
+          for model in ci-1 ci-2; do
+            docker compose -f docker-compose.prod.yml --env-file .env.prod run --rm \
+              -e ORDER_SOURCE=memory -e MODEL_VERSION=$model train
+          done
+          live_model() {
+            curl --fail-with-body -sS -H "X-API-Key: $key" http://127.0.0.1:8000/v1/model | jq -r .version
+          }
+          scripts/deploy.sh deploy local ci-1
+          test "$(live_model)" = ci-1
+          scripts/deploy.sh deploy local ci-2
+          test "$(live_model)" = ci-2
+          if scripts/deploy.sh deploy local missing; then exit 1; fi
+          test "$(live_model)" = ci-2
+          scripts/deploy.sh rollback
+          test "$(live_model)" = ci-1
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/v1/model)" = 401
+
+      - name: Show the production logs
+        if: failure()
+        run: docker logs livraison-express-prod-proxy-1; scripts/deploy.sh status
+
+      - name: Delete the production containers and volumes
+        if: always()
+        run: docker compose -f docker-compose.prod.yml --env-file .env.prod --profile train down --volumes
