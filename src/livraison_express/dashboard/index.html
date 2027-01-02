@@ -12,7 +12,7 @@
     --express: light-dark(#8a3b00, #ffb77a); --warn: light-dark(#a40e26, #ff9aa5); }
   * { box-sizing: border-box; }
   body { margin: 0; font: 16px/1.45 system-ui, sans-serif; background: var(--bg); color: var(--text); }
-  main { max-width: 1100px; margin: 0 auto; padding: 1.25rem; }
+  main { max-width: 1240px; margin: 0 auto; padding: 1.25rem; }
   header { display: flex; flex-wrap: wrap; gap: .75rem 1.5rem; align-items: center; }
   h1 { font-size: 1.5rem; margin: 0; flex: 1 1 auto; }
   select, button { font: inherit; color: var(--text); background: var(--card);
@@ -26,12 +26,12 @@
   #late { color: var(--warn); margin: 0 0 1rem; }
   .table { overflow-x: auto; background: var(--card); border: 1px solid var(--line); border-radius: 8px; }
   table { border-collapse: collapse; width: 100%; }
-  th, td { text-align: left; padding: .5rem .8rem; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  th, td { text-align: left; padding: .4rem .6rem; border-bottom: 1px solid var(--line); white-space: nowrap; }
   tbody tr:last-child td { border-bottom: 0; }
   th { font-size: .85rem; color: var(--muted); font-weight: 600; }
   td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
   .express { color: var(--express); font-weight: 700; }
-  tr.done td:not(:last-child) { color: var(--muted); text-decoration: line-through; }
+  tr.done td:not(:first-child) { color: var(--muted); text-decoration: line-through; }
   footer { color: var(--muted); font-size: .9rem; margin-top: 1rem; }
   [hidden] { display: none; }
 </style>
@@ -48,9 +48,9 @@
   <div class="table">
     <table>
       <thead><tr>
-        <th>Service conseillé</th><th>Commande</th><th class="n">Heure</th><th>Zone</th>
+        <th>État</th><th>Conseil</th><th>Commande</th><th class="n">Heure</th><th>Zone</th>
         <th class="n">Distance</th><th class="n">Poids</th><th class="n">Préparation</th>
-        <th>Stock</th><th>Client</th><th class="n">Probabilité</th><th>État</th>
+        <th>Stock</th><th>Client</th><th class="n">Probabilité</th>
       </tr></thead>
       <tbody id="rows"></tbody>
     </table>
@@ -67,6 +67,7 @@ const dayName = (iso) => new Date(iso + "T00:00:00").toLocaleDateString("fr-FR",
   { weekday: "long", day: "numeric", month: "long", year: "numeric" });
 let source = null;
 let chosenDay = "";  // "" = always the latest day
+let clicked = null;  // a disabled button loses the focus: remember which one to give it back to
 
 function showState(text, off) {
   $("state").textContent = text;
@@ -87,6 +88,7 @@ function connect() {
 }
 
 async function setPrepared(orderId, prepared, button) {
+  clicked = orderId;
   button.disabled = true;
   try {
     const response = await fetch("deliveries/" + encodeURIComponent(orderId) + "/prepared", {
@@ -116,18 +118,18 @@ function row(d) {
   if (done) tr.className = "done";
   const button = document.createElement("button");
   button.dataset.order = d.order_id;
-  button.textContent = done ? "Annuler" : "Marquer préparée";
+  button.textContent = done ? "Annuler" : "Préparée";
   button.setAttribute("aria-label", button.textContent + " " + d.order_id);
   button.onclick = () => setPrepared(d.order_id, !done, button);
   const action = document.createElement("td");
   action.append(button);
-  tr.append(
+  tr.append(action,
     cell(d.express_eligible ? "Express" : "Standard", d.express_eligible ? "express" : ""),
     cell(d.order_id), cell(d.hour + " h", "n"), cell(d.delivery_zone),
     cell(number.format(d.distance_km) + " km", "n"), cell(number.format(d.weight_kg) + " kg", "n"),
     cell(d.preparation_time_min === null ? "inconnue" : number.format(d.preparation_time_min) + " min", "n"),
     cell(d.stock_available ? "oui" : "non"), cell(d.customer_type),
-    cell(percent.format(d.probability), "n"), action);
+    cell(percent.format(d.probability), "n"));
   return tr;
 }
 
@@ -139,7 +141,8 @@ function option(value, text) {
 }
 
 function render(data) {
-  const focused = document.activeElement?.dataset?.order;
+  const focused = document.activeElement?.dataset?.order ?? clicked;
+  clicked = null;
   // Not while it has the focus: rebuilding an open list would close it.
   if (document.activeElement !== $("day")) $("day").replaceChildren(option("", "La plus récente"),
     ...data.days.map((d) => option(d.day, dayName(d.day) + " (" + d.to_prepare + " à préparer)")));
